@@ -5,12 +5,14 @@ on:
     branches: [ "main" ]
     paths:
       - 'kit/**'
+      - 'github/**'
       - 'build.ps1'
       - '.github/workflows/kit.yml'
   pull_request:
     branches: [ "main" ]
     paths:
       - 'kit/**'
+      - 'github/**'
       - 'build.ps1'
       - '.github/workflows/kit.yml'
 
