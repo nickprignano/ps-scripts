@@ -18,7 +18,7 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 
 | ID | Mistake | Times | Guard |
 | --- | --- | --- | --- |
-| [L-001](#l-001-powershell-unrolls-arrays) | PowerShell unrolls arrays | 7 | `KitReturnCommaArray`; `Get-KitCheckResult` emits items |
+| [L-001](#l-001-powershell-unrolls-arrays) | PowerShell unrolls arrays | 8 | `KitReturnCommaArray`; `Get-KitCheckResult` emits items |
 | [L-002](#l-002-line-endings-change-hashes-and-builds) | CRLF vs LF breaks hashes and builds | 5 | `.gitattributes` |
 | [L-003](#l-003-gh-pr---body-mangles-markdown-in-powershell) | `gh pr --body` mangles Markdown | 4 | `KitGhInlineBody`; `New-KitPullRequest` |
 | [L-004](#l-004-the-wrong-powershell-runs-the-tests) | The wrong PowerShell runs the tests | 4 | `build.ps1`; `KitRequiresVersion`; 5.1 compatibility profile |
@@ -29,6 +29,7 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 | [L-009](#l-009-native-stderr-throws-under-stop-in-51) | Native stderr throws under `Stop` in 5.1 | 1 | `Invoke-KitNative` |
 | [L-010](#l-010-convertfrom-json-turns-dates-into-datetime) | `ConvertFrom-Json` turns dates into DateTime | 2 | Test reads raw JSON text |
 | [L-011](#l-011--whatif-doesnt-reach-module-functions) | `-WhatIf` doesn't reach module functions | 1 | Template passes `-WhatIf` explicitly; template test |
+| [L-012](#l-012-psscriptroot-is-empty-in-param-defaults-in-51) | `$PSScriptRoot` is empty in param defaults in 5.1 | 1 | Template tests run under 5.1 in CI |
 
 ---
 
@@ -45,7 +46,9 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
   for the one-result case.
 - **Found in:** `avd-ops/avd-landing-zone` build/lessons 0009, 0041, 0048, 0054; `me2` lessons
   2026-11-08 (flexapp), 2026-11-13 (tailscale), 2026-12-17 (pre-h14a).
-- **Found again:** (add a dated line here)
+- **Found again:** 2026-12-18, kit CI under Windows PowerShell 5.1: `$json | ConvertFrom-Json |
+  Where-Object` saw the whole array as one object, because 5.1 emits a JSON array unenumerated.
+  Fixed in `New-KitBwSecret` by assigning first; its Pester test runs under 5.1 in CI.
 - **Rule:** Emit items; never `return , $array` without a suppression and a reason.
 
 ## L-002. Line endings change hashes and builds
@@ -152,6 +155,18 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 - **Guard:** The check template does this; `kit/tests/Templates.Tests.ps1` runs it with `-WhatIf`
   and checks nothing was written.
 - **Found in:** building the kit (2026-12-18, Claude Opus 5.5).
+
+## L-012. `$PSScriptRoot` is empty in param defaults in 5.1
+
+- **What happened:** The scheduled job template failed under `powershell.exe -File` with
+  "Cannot bind argument to parameter 'Path' because it is an empty string".
+- **Why:** In Windows PowerShell 5.1, `$PSScriptRoot` is not yet set when default values in the
+  script's `param()` block are evaluated in that case. PowerShell 7 sets it.
+- **Fix:** Leave the parameter empty by default and resolve the path in the script body, falling
+  back to `$MyInvocation.MyCommand.Path`.
+- **Guard:** CI runs the template tests under Windows PowerShell 5.1 (`.github/workflows/kit.yml`).
+- **Found in:** kit CI, 2026-12-18 (Claude Opus 5.5).
+- **Rule:** Never use `$PSScriptRoot` in a `param()` default.
 
 ---
 

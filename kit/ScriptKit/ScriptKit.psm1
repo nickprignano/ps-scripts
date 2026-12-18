@@ -431,7 +431,9 @@ function New-KitBwSecret {
     )
     $list = Invoke-KitBw -ArgumentList 'list', 'items', '--search', $Name
     if ($list.ExitCode -ne 0) { throw "Bitwarden: could not list items ($($list.StdErr)). Is the vault unlocked?" }
-    $existing = @($list.StdOut | ConvertFrom-Json | Where-Object { $_.name -eq $Name })
+    # Assign first: Windows PowerShell 5.1 ConvertFrom-Json emits a JSON array as one object (L-001).
+    $items = $list.StdOut | ConvertFrom-Json
+    $existing = @($items | Where-Object { $_.name -eq $Name })
     if ($existing.Count -gt 0) {
         throw ("Bitwarden already has {0} item(s) named '{1}'. A second one makes 'bw get password' ambiguous; edit or delete the existing item first." -f $existing.Count, $Name)
     }

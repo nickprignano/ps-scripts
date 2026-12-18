@@ -41,7 +41,7 @@ param(
     [switch] $Fix,
     [string] $OutDir,
     [switch] $NoOpen,
-    [string] $KitPath = (Join-Path (Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'ScriptKit') 'ScriptKit.psd1')
+    [string] $KitPath
 )
 
 Set-StrictMode -Version Latest
@@ -49,6 +49,11 @@ $ErrorActionPreference = 'Stop'
 $ScriptVersion = '0.1.0'
 $ScriptName = [IO.Path]::GetFileNameWithoutExtension($PSCommandPath)
 
+# $PSScriptRoot is empty in param defaults under Windows PowerShell 5.1 -File (L-012), so resolve here.
+if (-not $KitPath) {
+    $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Path $MyInvocation.MyCommand.Path -Parent }
+    $KitPath = Join-Path (Join-Path (Split-Path -Path $scriptDir -Parent) 'ScriptKit') 'ScriptKit.psd1'
+}
 if (Test-Path -LiteralPath $KitPath) { Import-Module $KitPath -Force } else { Import-Module ScriptKit }
 
 # ---- Checks: edit this list -------------------------------------------------------------------
