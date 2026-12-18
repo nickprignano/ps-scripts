@@ -26,7 +26,7 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 | [L-006](#l-006-bitwarden-items-built-from-the-cli-template) | Bitwarden items built from the CLI template | 2 | `KitBwTemplateItem`; `New-KitBwSecret` |
 | [L-007](#l-007-mocks-looser-than-the-real-tool) | Mocks looser than the real tool | 3 | Pester 6 (unmatched mocks fail); rule in CONVENTIONS.md |
 | [L-008](#l-008-path-is-stale-after-winget-install) | PATH is stale after `winget install` | 1 | `Assert-KitTool` |
-| [L-009](#l-009-native-stderr-throws-under-stop-in-51) | Native stderr throws under `Stop` in 5.1 | 1 | `Invoke-KitNative` |
+| [L-009](#l-009-native-stderr-throws-under-stop-in-51) | Native stderr throws under `Stop` in 5.1 | 2 | `Invoke-KitNative` |
 | [L-010](#l-010-convertfrom-json-turns-dates-into-datetime) | `ConvertFrom-Json` turns dates into DateTime | 2 | Test reads raw JSON text |
 | [L-011](#l-011--whatif-doesnt-reach-module-functions) | `-WhatIf` doesn't reach module functions | 1 | Template passes `-WhatIf` explicitly; template test |
 | [L-012](#l-012-psscriptroot-is-empty-in-param-defaults-in-51) | `$PSScriptRoot` is empty in param defaults in 5.1 | 1 | Template tests run under 5.1 in CI |
@@ -135,6 +135,8 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 - **Fix:** Relax the preference locally and check `$LASTEXITCODE`.
 - **Guard:** `Invoke-KitNative` returns exit code, stdout and stderr separately.
 - **Found in:** `me2` lesson 2026-11-15 (avd-aws, lesson 4).
+- **Found again:** 2026-12-18, kit CI: a template test called `powershell.exe ... 2>$null` under
+  `Stop` in 5.1 and threw on the child's stderr. The test now sets `Continue` locally.
 
 ## L-010. `ConvertFrom-Json` turns dates into DateTime
 

@@ -45,6 +45,8 @@ Describe 'Invoke-ScheduledJobTemplate.ps1' {
     }
     It 'fails with exit code 1 and records why when its secret is missing' {
         $out = Join-Path $TestDrive 'job-secret'
+        # Native stderr becomes an error record in 5.1 and throws under Stop (L-009), so allow it here.
+        $ErrorActionPreference = 'Continue'
         & $script:Shell -NoProfile -NonInteractive -File $script:Job -OutDir $out -SecretName 'Kit Missing Secret' 2>$null | Out-Null
         $LASTEXITCODE | Should -Be 1
         $run = [IO.File]::ReadAllText((Get-ChildItem -LiteralPath $out -Filter '*-run-*.json')[0].FullName) | ConvertFrom-Json
