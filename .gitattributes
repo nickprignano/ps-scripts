@@ -1,0 +1,8 @@
+# Keep text files LF everywhere, so hashes and builds match on Windows and Linux (LESSONS.md L-002).
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.zip binary
+*.nupkg binary

@@ -65,6 +65,22 @@ occurred.
 - **Checks:** Pester 15/15 passed; PSScriptAnalyzer 0 findings. No commits or pushes.
 - **Open:** User approval required before push/publish/release.
 
+### 2026-12-18 -- `2026-12-18-script-kit` -- PR open (not merged)
+
+- **Outcome:** Added the script kit: `kit/ScriptKit` module (secrets from several sources, check
+  results, JSON and HTML reports, run records, confirmed fixes with backups, retry on transient
+  errors, native command calls, BOM-free writes, gh PRs), `kit/analyzer` custom PSScriptAnalyzer
+  rules, two templates, `CONVENTIONS.md`, `LESSONS.md`, `AGENTS.md`, `.gitattributes`, `build.ps1`
+  and a CI workflow.
+- **Inputs:** Audit of all `nickprignano` and `avd-ops` repos and an open source prior art search,
+  both 2026-12-18, in the `windows-stuff` project. Nick approved the plan and chose this repo.
+- **Checks:** `./build.ps1` on PowerShell 7.4.6 (Linux): lint clean on 5 files, Pester 6.2.0 passed
+  62/62. Windows PowerShell 5.1 runs in CI only; not run locally.
+- **Found while building:** L-010 (ConvertFrom-Json dates) recurred in a test; L-011 (`-WhatIf`
+  doesn't reach module functions) is new. Both are in LESSONS.md with guards.
+- **Open:** Existing scripts still carry the old header and some lack `#Requires`; the kit's lint
+  runs only on `kit/` and `build.ps1` until those are swept.
+
 ## Feedback loop
 
 After release, link each actionable issue/ticket to its affected release and
