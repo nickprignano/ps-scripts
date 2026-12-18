@@ -81,6 +81,22 @@ occurred.
 - **Open:** Existing scripts still carry the old header and some lack `#Requires`; the kit's lint
   runs only on `kit/` and `build.ps1` until those are swept.
 
+### 2026-12-18: per-repo runner registration script
+
+- **Status:** PR open. `github/Register-RepoRunner.ps1` registers one self-hosted runner per private
+  repository, either locally (WSL systemd service) or as an Azure Container Apps job deployed from
+  avd-ops' github-private-runner template (fixed in avd-ops PR 282).
+- **Inputs:** Nick chose per-repo registration over an org runner or a JIT service, and asked for
+  local and Azure targets. Rules: public repositories never get a runner; the PAT comes from
+  Bitwarden or a hidden prompt; registration tokens go through `ACTIONS_RUNNER_INPUT_TOKEN`, never
+  a command line.
+- **Checks:** `./build.ps1` on PowerShell 7.5.4 (Linux): lint clean on 6 files, Pester 6.2.0 passed
+  89/89 (27 new). Smoke run with a fake `bw`: GitHub 403 gives exit 1, a Failed run record, and no
+  token in any output file. Not run against GitHub or Azure yet.
+- **Found while building:** `build.ps1 -Path <one file>` failed on `.Count` under strict mode;
+  fixed with `@($Path)`.
+- **Open:** First real run of each target.
+
 ## Feedback loop
 
 After release, link each actionable issue/ticket to its affected release and
