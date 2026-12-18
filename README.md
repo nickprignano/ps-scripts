@@ -2,6 +2,14 @@
 
 A curated collection of PowerShell utilities for Windows power users and system administrators, co-authored in collaboration with AI assistants.
 
+Research project, use at your own risk, no warranty.
+
+## Script kit
+
+New scripts start from the [script kit](kit/README.md): a shared module, two templates, and custom
+analyzer rules that turn past mistakes into build failures. Read [CONVENTIONS.md](CONVENTIONS.md)
+and [LESSONS.md](LESSONS.md) first, and run `./build.ps1` (PowerShell 7) before committing.
+
 ---
 
 ## ⚡ Prerequisites & Setup

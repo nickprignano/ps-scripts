@@ -1,0 +1,51 @@
+name: Script kit
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'kit/**'
+      - 'build.ps1'
+      - '.github/workflows/kit.yml'
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'kit/**'
+      - 'build.ps1'
+      - '.github/workflows/kit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    name: Lint and test on PowerShell 7 and Windows PowerShell 5.1
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+
+      - name: Install pinned modules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module Pester -RequiredVersion 6.2.0 -Force -Scope CurrentUser -SkipPublisherCheck
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Force -Scope CurrentUser
+
+      - name: Lint and test (PowerShell 7)
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Test (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module Pester -RequiredVersion 6.2.0 -Force -Scope CurrentUser -SkipPublisherCheck
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Force -Scope CurrentUser
+          Import-Module Pester -RequiredVersion 6.2.0
+          $config = New-PesterConfiguration
+          $config.Run.Path = 'kit/tests'
+          $config.Run.PassThru = $true
+          $config.Output.Verbosity = 'Detailed'
+          $result = Invoke-Pester -Configuration $config
+          if ($result.FailedCount -gt 0) { throw "Pester failed: $($result.FailedCount) failures" }
