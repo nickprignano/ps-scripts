@@ -31,6 +31,9 @@
 
     Secrets (CONVENTIONS.md): the GitHub PAT comes from Bitwarden (login item -TokenItem, secret in
     the password field), else a hidden prompt. Never from a parameter or an environment file.
+    -TokenSource GhCli uses your GitHub CLI login instead (`gh auth token`, read into memory only).
+    That token covers every repository you can reach and doesn't expire, so prefer a fine-grained
+    PAT once you have one.
     The PAT needs, on the repositories it covers: Administration (read and write), Contents (read)
     and Metadata (read). Runner registration tokens are passed to config.sh through its
     ACTIONS_RUNNER_INPUT_TOKEN variable, never on a command line.
@@ -45,6 +48,9 @@
     Give every private, active repository a runner, even with no workflow that asks for one.
 .PARAMETER Apply
     Carry out the plan, one confirmed change at a time.
+.PARAMETER TokenSource
+    Where the GitHub token comes from, tried in order: Bitwarden, GhCli (gh auth token), Prompt.
+    Default: Bitwarden, then Prompt.
 .PARAMETER TokenItem
     Bitwarden item holding the GitHub PAT. Default 'GitHub Runner Admin PAT'.
 .PARAMETER RunnerRoot
@@ -90,6 +96,7 @@ param(
     [string[]] $Repository,
     [switch] $IncludeAllPrivate,
     [switch] $Apply,
+    [ValidateSet('Bitwarden', 'GhCli', 'Prompt')][string[]] $TokenSource = @('Bitwarden', 'Prompt'),
     [string] $TokenItem = 'GitHub Runner Admin PAT',
     [string] $RunnerRoot,
     [string] $RunnerVersion,
@@ -182,6 +189,42 @@ function Get-RunnerExtraLabel {
 #endregion
 
 #region GitHub ---------------------------------------------------------------------------------------
+
+function Invoke-Gh {
+    # The only place the script calls the GitHub CLI, so tests can replace it.
+    param([string[]] $ArgumentList)
+    Invoke-KitNative -FilePath 'gh' -ArgumentList $ArgumentList -AllowFailure
+}
+
+function Get-GhCliToken {
+    # The GitHub CLI's own login token, kept in memory. Returns $null (and says why) when gh is
+    # missing or not logged in. Broader than a fine-grained PAT, so it says so when used.
+    if (-not (Get-Command -Name 'gh' -CommandType Application -ErrorAction SilentlyContinue)) {
+        Write-Warning 'GitHub CLI (gh) not found; skipping the GhCli token source.'
+        return $null
+    }
+    $r = Invoke-Gh -ArgumentList 'auth', 'token'
+    $value = if ($r.ExitCode -eq 0) { $r.StdOut.Trim() } else { '' }
+    if (-not $value) {
+        Write-Warning 'gh is not logged in; run "gh auth login" first. Skipping the GhCli token source.'
+        return $null
+    }
+    Write-Warning 'Using your gh login token. It reaches every repository you can, and does not expire; a fine-grained PAT in Bitwarden is narrower.'
+    return $value
+}
+
+function Get-GitHubToken {
+    # Tries each source in order; stops at the first that gives a token.
+    param([Parameter(Mandatory)][string[]] $Source, [Parameter(Mandatory)][string] $Item)
+    foreach ($s in $Source) {
+        $value = switch ($s) {
+            'GhCli' { Get-GhCliToken }
+            default { Get-KitSecret -Name $Item -Source $s }
+        }
+        if ($value) { return $value }
+    }
+    throw ("No GitHub token found in: {0}." -f ($Source -join ', '))
+}
 
 function Invoke-GitHubApi {
     # The only place the script calls the GitHub API, so tests can replace it.
@@ -472,7 +515,7 @@ $exitCode = 0
 $token = $null
 $package = $null
 try {
-    $token = Get-KitSecret -Name $TokenItem -Source Bitwarden, Prompt -Required
+    $token = Get-GitHubToken -Source $TokenSource -Item $TokenItem
     $repos = @(Get-OwnerRepository -Owner $Owner -Token $token)
     if ($Repository) { $repos = @($repos | Where-Object name -In $Repository) }
     Add-KitRunStep -Record $record -Name 'list repositories' -Status Succeeded -Detail "$($repos.Count) repositories"
