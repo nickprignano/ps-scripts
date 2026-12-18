@@ -96,6 +96,7 @@ occurred.
 - **Found while building:** `build.ps1 -Path <one file>` failed on `.Count` under strict mode;
   fixed with `@($Path)`.
 - **Open:** First real run of each target.
+- **Follow-up (same day):** `-TokenSource GhCli` reads the GitHub CLI login token (`gh auth token`) into memory and warns that it is broader than a fine-grained PAT. Pester 92/92.
 
 ## Feedback loop
 
