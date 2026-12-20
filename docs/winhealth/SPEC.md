@@ -5,7 +5,7 @@
 >
 > Research project, use at your own risk, no warranty.
 
-Spec version: 2026-12-18 (draft for review)
+Spec version: 2026-12-20 (draft for review). Deep scan: see [DEEPSCAN.md](DEEPSCAN.md).
 
 ## Summary
 
@@ -89,7 +89,7 @@ Of the 36 candidate checks in the coordinator’s list, 14 go in the next round 
 | Hosts file entries | T1565.001 | Next round | Flag any non-comment line. Info when it only blocks (0.0.0.0), Warn when it redirects a real domain. |
 | Proxy, PAC and WPAD | T1557 | Next round | User proxy, AutoConfigURL, WinHTTP proxy, WPAD auto-detect. |
 
-Why not just run Autoruns? It is the gold standard, and pros will ask. Autoruns and Sigcheck go in the separate persistence deep-scan script (see Script layout); WinHealth.ps1 keeps its built-in checks so it works with nothing extra installed.
+Why not just run Autoruns? It is the gold standard, and pros will ask. Autoruns and Sigcheck go in the separate deep-scan script (see Script layout and [DEEPSCAN.md](DEEPSCAN.md)); WinHealth.ps1 keeps its built-in checks so it works with nothing extra installed.
 
 ### Network exposure (next round)
 
@@ -361,7 +361,7 @@ Recommendation: Maester stays a separate tool, with a “Pairs with Maester” p
 
 ## Industry tools to review alongside
 
-None of these replaces WinHealth for a personal laptop, but three are worth borrowing from, two worth wrapping as opt-in, three are better left as “run this too” pointers, and one is best ignored. The rule: WinHealth only wraps a tool that is signed, free, and adds something WinHealth can’t do cheaply itself.
+None of these replaces WinHealth for a personal laptop. Three are worth borrowing from, four are wrapped as opt-in (Autoruns and Sigcheck since 2026-12-18, Hayabusa and Loki-RS in the deep scan since 2026-12-20), two are better left as “run this too” pointers, and two are best ignored. The rule: WinHealth only wraps a tool that is free, adds something WinHealth can’t do cheaply itself, and is either Authenticode-signed or pinned by version and SHA-256 in a reviewed manifest and installed to an admin-only folder (amended 2026-12-20 for the deep scan, see [DEEPSCAN.md](DEEPSCAN.md)).
 
 | Tool | What it is | Verdict | Why |
 | --- | --- | --- | --- |
@@ -373,7 +373,9 @@ None of these replaces WinHealth for a personal laptop, but three are worth borr
 | [Autoruns](https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns) (autorunsc) | Sysinternals’ complete autostart inventory with signature and VirusTotal checks | Wrap | The gold standard for persistence. Used by the separate deep-scan script, only when a Microsoft-signed autorunsc.exe is present. WinHealth.ps1’s built-in persistence checks stay the default. |
 | [Sigcheck](https://learn.microsoft.com/en-us/sysinternals/downloads/sigcheck) | Sysinternals signature and certificate-store checker | Wrap | `sigcheck -tv` lists root certificates not in Microsoft’s trusted list, which is the root-certificate check done properly. Use it when present and signed; fall back to the built-in authroot comparison. |
 | [osquery](https://osquery.io) | SQL interface to OS state, run as an agent across a fleet | Defer | Excellent for fleets and continuous monitoring, but a resident service is overkill for one laptop. WinHealth’s catalogue could later carry an osquery SQL equivalent per check for people who already run it. |
-| [Hayabusa](https://github.com/Yamato-Security/hayabusa) / [Chainsaw](https://github.com/WithSecureLabs/chainsaw) | Fast Sigma-rule hunting over Windows event logs | Defer | They answer “has something already happened?”, which WinHealth deliberately doesn’t claim to. Point to them in the README as the next step after a worrying result. Wrapping them pulls in large rule sets and noisy output. |
+| [Hayabusa](https://github.com/Yamato-Security/hayabusa) | Fast Sigma-rule hunting over Windows event logs | Wrap (deep scan) | Changed from Defer on 2026-12-20. WinHealth.ps1 still doesn’t claim to answer “has something already happened?”; the separate deep scan does, as its event-history stage, with grouping and an allowlist to control noise. |
+| [Chainsaw](https://github.com/WithSecureLabs/chainsaw) | Sigma and custom-rule hunting over event logs | Ignore | Overlaps Hayabusa; one event-log hunter is enough. |
+| [Loki-RS](https://github.com/Neo23x0/Loki-RS) | Open-source YARA and IOC scanner for files and processes (beta) | Wrap (deep scan) | Added 2026-12-20 as the deep scan’s files-and-processes stage, chosen over THOR Lite because it is fully open source. Beta, so it runs last and is separately selectable. |
 
 Two things follow for the spec: the baseline columns get filled from the Security Compliance Toolkit and CIS documents rather than memory, and PrivescCheck is run against the laptop before v0.4.0 ships as a check that the R1 fix holds.
 
@@ -386,7 +388,7 @@ WinHealth is split into separate scripts by what each is allowed to do (decided 
 | WinHealth.ps1 | Read-only audit and report. Never installs or changes anything. | Non-elevated by default; a small elevated collector for admin-only reads (F1) | Every check |
 | Install-WinHealthDeps.ps1 | One-time setup of optional helpers, with pinned versions and signature checks | Admin | Once, and when updating helpers |
 | Repair-WinHealth.ps1 (later) | Opt-in fixes, each confirmed and reversible, working from a WinHealth report | Admin | After reading a report |
-| Persistence deep scan (optional, name to be chosen) | Autoruns and Sigcheck based persistence and root-certificate scan | Admin for full coverage | When the main audit flags persistence, or on demand |
+| Invoke-WinHealthDeepScan.ps1 (optional) | Compromise scan: Autoruns and Sigcheck (persistence, root certificates), Hayabusa (event logs), Loki-RS (files and processes). See [DEEPSCAN.md](DEEPSCAN.md). | Admin | When the main audit flags something, chained with `-DeepScan`, or on demand |
 
 All four share the script-kit module for checks, report format and secrets, so splitting doesn’t duplicate code. WinHealth.ps1 has no dependencies and stays fast; it can mention the deep scan in its advice when it finds something. Maester stays a separate tool, with a README pointer only.
 
@@ -401,6 +403,8 @@ All four share the script-kit module for checks, report format and secrets, so s
 | Autoruns (autorunsc) | Persistence deep scan | winget `Microsoft.Sysinternals.Autoruns`, machine scope | Authenticode signer is Microsoft |
 | Sigcheck | Root certificate check | winget `Microsoft.Sysinternals.Sigcheck` (id to confirm), machine scope | Authenticode signer is Microsoft |
 | Bitwarden CLI | NVD key from Bitwarden | winget `Bitwarden.CLI` (standalone signed exe, not the npm package), machine scope | Authenticode signer is Bitwarden |
+| Hayabusa (live-response zip) | Deep scan, event history | Pinned GitHub release, repo-pinned SHA-256, extracted to Program Files\\WinHealth\\tools | SHA-256 matches the manifest and upstream |
+| Loki-RS | Deep scan, files and processes | Pinned GitHub release, repo-pinned SHA-256, extracted to Program Files\\WinHealth\\tools | SHA-256 matches the manifest and upstream |
 | WinGet.Client module | Reliable outdated-app list for `-VulnScan` | PowerShell Gallery, pinned minimum version, AllUsers scope | Module signed by Microsoft |
 
 Pester and PSScriptAnalyzer are developer dependencies for the repo, not runtime ones, so the install script leaves them out.
@@ -412,7 +416,7 @@ Pester and PSScriptAnalyzer are developer dependencies for the repo, not runtime
 - **Pinned identity, not just name.** Exact winget ids with `--exact --source winget`, gallery modules by name plus publisher check. winget already checks the installer hash from its manifest; WinHealth then checks the Authenticode signer of the installed file and removes nothing, but refuses to use a binary whose signer doesn’t match.
 - **Already present is fine.** If a dependency is installed and correctly signed, it is skipped. If found in a user-writable path (for example the npm `bw`), the report warns and suggests the signed install.
 - **Logged and reversible.** Every install is written to the report’s side-effects list, with the exact uninstall command (`winget uninstall --id ...`).
-- **No tools that look like attack kits.** Seatbelt, Hayabusa, Chainsaw and osquery are never installed by WinHealth (see the tools section).
+- **No tools that look like attack kits.** Seatbelt, Chainsaw and osquery are never installed by WinHealth (see the tools section). Hayabusa and Loki-RS are installed only for the deep scan, from the pinned manifest (see [DEEPSCAN.md](DEEPSCAN.md)).
 
 **Red-team of the install mode.** The main risk is supply chain: a poisoned winget manifest or gallery module. winget’s hash check plus the signer check after install narrows that, but winget’s hash only proves the download matches the community manifest; the signer check is what ties the files to the publisher. The second risk is surprise: a “read-only” tool that installs software. The separate mode, per-item prompt and side-effects list handle that.
 
@@ -514,7 +518,7 @@ Each has a recommendation; the build can start on the recommended answers.
 3. **Code signing: pay for signing (for example Microsoft’s cloud Trusted Signing service, a monthly fee; check current name and price) or publish SHA-256 hashes and signed git tags only?** Recommend hashes and signed tags first; signing when others start using it.
 4. **Default report folder: move to %LOCALAPPDATA%\\WinHealth?** Recommend yes, with `-OutDir` still available.
 5. **Catalogue format: PowerShell data file (.psd1) or CSV like HardeningKitty?** Recommend .psd1, because it holds nested baseline lists and is safe to load with Import-PowerShellDataFile.
-6. **Optional Autoruns import?** Decided 2026-12-18: yes, in a separate persistence deep-scan script, not in WinHealth.ps1.
+6. **Optional Autoruns import?** Decided 2026-12-18: yes, in a separate persistence deep-scan script, not in WinHealth.ps1. Extended 2026-12-20: the deep scan also runs Hayabusa and Loki-RS and chains with WinHealth; its own spec and open decisions are in [DEEPSCAN.md](DEEPSCAN.md).
 7. **Where WinHealth lives long term: ps-scripts (folding in Test-WindowsSecurityHealth and Test-WindowsUpdateHealth) or its own repo?** Recommend ps-scripts, as the script-kit audit already suggested.
 8. **Severity for root certificate and listening-port findings: Warn or Info by default?** Recommend Warn with the allowlist, so dev tools can be accepted once.
 9. **Dependency install: separate, or in the same run as the checks?** Decided 2026-12-18: a separate script, Install-WinHealthDeps.ps1, so a check run never installs anything. Still to confirm the list: Autoruns, Sigcheck and Bitwarden CLI.
