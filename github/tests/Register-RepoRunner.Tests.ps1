@@ -158,3 +158,24 @@ Describe 'Azure target' {
         $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'githubPat'
     }
 }
+
+Describe 'Get-GitHubToken' {
+    It 'reads the gh login token into memory and warns that it is broad' {
+        Mock Get-Command { [pscustomobject]@{ Name = 'gh' } } -ParameterFilter { $Name -eq 'gh' }
+        Mock Invoke-Gh { [pscustomobject]@{ ExitCode = 0; StdOut = "gho_example`n"; StdErr = '' } }
+        $token = Get-GitHubToken -Source GhCli -Item 'unused' -WarningVariable warn -WarningAction SilentlyContinue
+        $token | Should -Be 'gho_example'
+        ($warn -join ' ') | Should -Match 'does not expire'
+        Should -Invoke Invoke-Gh -ParameterFilter { ($ArgumentList -join ' ') -eq 'auth token' } -Times 1 -Exactly
+    }
+    It 'falls through to the next source when gh is not logged in' {
+        Mock Get-Command { [pscustomobject]@{ Name = 'gh' } } -ParameterFilter { $Name -eq 'gh' }
+        Mock Invoke-Gh { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'not logged in' } }
+        Mock Get-KitSecret { 'from-prompt' }
+        Get-GitHubToken -Source GhCli, Prompt -Item 'x' -WarningAction SilentlyContinue | Should -Be 'from-prompt'
+    }
+    It 'fails when no source has a token' {
+        Mock Get-KitSecret { $null }
+        { Get-GitHubToken -Source Bitwarden -Item 'x' } | Should -Throw '*No GitHub token*'
+    }
+}
