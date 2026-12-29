@@ -222,3 +222,21 @@ print-to-PDF function.
 - [netsh winhttp command](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-winhttp)
 - [Windows 11 connection endpoints](https://learn.microsoft.com/en-us/windows/privacy/manage-windows-11-endpoints)
 - [Windows 11 non-Enterprise connection endpoints](https://learn.microsoft.com/en-us/windows/privacy/windows-11-endpoints-non-enterprise-editions)
+
+## WinHealth
+
+`WinHealth.ps1` is a read-only health check for a personal Windows 11 laptop. It writes an HTML
+and a JSON report and changes nothing. The spec is [docs/winhealth/SPEC.md](../docs/winhealth/SPEC.md).
+
+```powershell
+# Audit: updates, startup apps, storage, power, drivers, stability and security hardening.
+powershell -ExecutionPolicy Bypass -File .\WinHealth.ps1
+
+# The PC feels slow: watch it for 10 minutes while you use it, then name the likely cause.
+powershell -ExecutionPolicy Bypass -File .\WinHealth.ps1 -Investigate -Minutes 10
+```
+
+Investigation mode samples CPU load and speed (throttling), temperature, memory pressure and
+paging, disk load and latency, driver interrupt time, and per-app CPU, memory and I/O, and reads the
+event log for firmware speed limits and app hangs. Limits: counter names are English, so it needs
+English Windows for now, and graphics and network load aren't measured yet.

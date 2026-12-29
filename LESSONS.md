@@ -49,6 +49,8 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 - **Found again:** 2026-12-18, kit CI under Windows PowerShell 5.1: `$json | ConvertFrom-Json |
   Where-Object` saw the whole array as one object, because 5.1 emits a JSON array unenumerated.
   Fixed in `New-KitBwSecret` by assigning first; its Pester test runs under 5.1 in CI.
+  Again 2026-12-28 in `build.ps1`: `$targets = if ($Path) { @($Path) }` unrolled one path to a
+  string, so `.Count` failed under StrictMode. Fixed by wrapping the whole `if` in `@()`.
 - **Rule:** Emit items; never `return , $array` without a suppression and a reason.
 
 ## L-002. Line endings change hashes and builds
@@ -169,6 +171,22 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 - **Guard:** CI runs the template tests under Windows PowerShell 5.1 (`.github/workflows/kit.yml`).
 - **Found in:** kit CI, 2026-12-18 (Claude Opus 5.5).
 - **Rule:** Never use `$PSScriptRoot` in a `param()` default.
+
+---
+
+## L-013. `Get-WinEvent` says "no events" when it means "access denied"
+
+- **What happened:** WinHealth reported "No boot records in the last 30 days" for a normal user.
+  The `Diagnostics-Performance/Operational` log had records; the user just couldn't read it.
+- **Why:** `Get-WinEvent -FilterHashtable` on a log the caller can't read throws
+  `NoMatchingEventsFound`, the same error as an empty result. `Get-WinEvent -ListLog` on the same
+  log does fail with "Access denied".
+- **Fix:** Call `Get-WinEvent -ListLog <log>` first and treat its failure as "needs admin".
+- **Guard:** none yet: WinHealth has no Pester tests until it moves onto the kit (spec v0.5.0).
+  The check sits next to the only protected-log read in `windows/WinHealth.ps1`.
+- **Found in:** WinHealth v0.3.1 first real run, 2026-12-28.
+- **Seen:** 2026-12-28 (Claude Opus 5.5).
+- **Rule:** Before trusting "no events", prove the log is readable.
 
 ---
 

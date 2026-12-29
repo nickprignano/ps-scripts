@@ -103,3 +103,20 @@ occurred.
 After release, link each actionable issue/ticket to its affected release and
 spec/package. Accepted improvements return to Brainstorm; record their
 disposition in the next session log and roll-up.
+
+### 2026-12-28: WinHealth v0.3.2, investigation mode
+
+- **Status:** PR open. Outcome: WinHealth moves into the repo as `windows/WinHealth.ps1` with a new
+  read-only `-Investigate` mode for "my PC is slow".
+- **What changed:** `-Investigate`, `-Minutes`, `-IntervalSeconds`: samples CPU load and speed,
+  ACPI temperature, memory pressure and hard faults, disk load and latency, DPC/ISR time and per-app
+  CPU, memory and I/O, reads firmware speed-limit (Kernel-Processor-Power 37) and app-hang events,
+  and ranks likely causes. Fixes from the first real run: access-denied Test-Path noise in the
+  storage check, duplicate Store startup tasks, and boot timing misreported as "no records" (L-013).
+  Repo header and `#Requires -Version 5.1` added; kit lint findings fixed (singular nouns, empty
+  catches, BOM-free report writes). `build.ps1` fixed for a single `-Path` (L-001 again).
+- **Checks:** `./build.ps1 -Task Lint -Path windows/WinHealth.ps1` clean; `./build.ps1` lint clean
+  and 92 tests passed; audit and a 1, 3, 5 and 6 minute `-Investigate` run on a real Windows 11
+  laptop under Windows PowerShell 5.1, normal user, no Error rows, reports without BOM.
+- **Not covered:** admin runs, non-English Windows (counter names are English), GPU and network
+  load. Spec v0.4.0 trust fixes are still to do.
