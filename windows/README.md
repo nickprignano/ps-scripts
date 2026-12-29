@@ -240,3 +240,20 @@ Investigation mode samples CPU load and speed (throttling), temperature, memory 
 paging, disk load and latency, driver interrupt time, and per-app CPU, memory and I/O, and reads the
 event log for firmware speed limits and app hangs. Limits: counter names are English, so it needs
 English Windows for now, and graphics and network load aren't measured yet.
+
+## Terminal setup
+
+`Set-MatrixTerminal.ps1` sets up Windows Terminal and the PowerShell 7 profile for the current
+user: a Matrix colour scheme with a `matrix` rain command, plus a set of command-line tools
+installed with winget (fzf, zoxide, ripgrep, fd, jq, delta, lazygit, gh) and the PSFzf module.
+It adds profile lines for Ctrl+T (find a file), Ctrl+R (search history) and `z` (jump to a
+folder), and sets delta as git's pager. It backs up settings.json and the profile first.
+
+Run it from a normal, non-elevated PowerShell 7 window, so it configures your own profile:
+
+```powershell
+.\Set-MatrixTerminal.ps1             # theme and tools
+.\Set-MatrixTerminal.ps1 -SkipTools  # theme only
+```
+
+Tools that are already installed are skipped, so it is safe to run again.
