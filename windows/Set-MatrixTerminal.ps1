@@ -1,9 +1,32 @@
 ﻿#requires -Version 7.0
-# Configures the current user's Windows Terminal and PowerShell profile.
-# No elevation is required.
+# Research project, use at your own risk, no warranty.
+# Configures the current user's Windows Terminal and PowerShell profile, and installs a set of
+# command-line tools (fzf, zoxide, ripgrep, fd, jq, delta, lazygit, gh) with winget.
+# Run it from a normal, non-elevated window: per-user installs and $PROFILE edits made from an
+# elevated window can land in a different account's profile.
 # Windows Terminal settings are rewritten as JSON; comments and formatting are not retained.
+# -SkipTools leaves out the tool installs, the PSFzf module, the profile lines and the git pager.
+[CmdletBinding()]
+param([switch] $SkipTools)
 
 $ErrorActionPreference = 'Stop'
+
+$principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this from a normal (non-elevated) PowerShell window so it configures your own profile.'
+}
+
+# winget ids, installed only when missing.
+$cliTools = @(
+    'junegunn.fzf'            # fuzzy finder (Ctrl+T files, Ctrl+R history)
+    'ajeetdsouza.zoxide'      # z <part of a folder name> to jump there
+    'BurntSushi.ripgrep.MSVC' # rg: fast text search
+    'sharkdp.fd'              # fd: fast file search
+    'jqlang.jq'               # jq: read and filter JSON
+    'dandavison.delta'        # readable git diffs
+    'JesseDuffield.lazygit'   # git in a terminal UI
+    'GitHub.cli'              # gh
+)
 
 function ConvertFrom-JsoncText {
     param([Parameter(Mandatory)][string] $Text)
@@ -164,18 +187,45 @@ $endMarker
 $profileText = if (Test-Path -LiteralPath $profilePath -PathType Leaf) {
     Get-Content -LiteralPath $profilePath -Raw -Encoding utf8
 } else { '' }
-$blockPattern = '(?s)' + [regex]::Escape($beginMarker) + '.*?' + [regex]::Escape($endMarker)
-$profileBlockMatches = [regex]::Matches($profileText, $blockPattern)
-if ($profileBlockMatches.Count -gt 1) { throw 'Multiple Matrix blocks found in the PowerShell profile; edit it manually first.' }
-if ($profileBlockMatches.Count -eq 1) {
-    $m = $profileBlockMatches[0]
-    $profileText = $profileText.Remove($m.Index, $m.Length).Insert($m.Index, $profileBlock)
-} else {
-    if ($profileText.Contains($beginMarker) -or $profileText.Contains($endMarker)) {
-        throw 'An incomplete Matrix block exists in the PowerShell profile; edit it manually first.'
+
+function Merge-ProfileBlock {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string] $Text,
+        [Parameter(Mandatory)][string] $Begin,
+        [Parameter(Mandatory)][string] $End,
+        [Parameter(Mandatory)][string] $Block,
+        [Parameter(Mandatory)][string] $Name
+    )
+    $pattern = '(?s)' + [regex]::Escape($Begin) + '.*?' + [regex]::Escape($End)
+    $found = [regex]::Matches($Text, $pattern)
+    if ($found.Count -gt 1) { throw "Multiple $Name blocks found in the PowerShell profile; edit it manually first." }
+    if ($found.Count -eq 1) {
+        $m = $found[0]
+        return $Text.Remove($m.Index, $m.Length).Insert($m.Index, $Block)
     }
-    if ($profileText.Length -gt 0 -and -not $profileText.EndsWith("`n")) { $profileText += [Environment]::NewLine }
-    $profileText += $profileBlock
+    if ($Text.Contains($Begin) -or $Text.Contains($End)) {
+        throw "An incomplete $Name block exists in the PowerShell profile; edit it manually first."
+    }
+    if ($Text.Length -gt 0 -and -not $Text.EndsWith("`n")) { $Text += [Environment]::NewLine }
+    return $Text + $Block
+}
+
+$profileText = Merge-ProfileBlock -Text $profileText -Begin $beginMarker -End $endMarker -Block $profileBlock -Name 'Matrix'
+
+if (-not $SkipTools) {
+    # Each line checks that its tool is present, so the profile still loads on a PC without them.
+    $toolsBlock = @'
+### BEGIN CLI TOOLS ###
+if (Get-Module -ListAvailable -Name PSFzf) {
+    Import-Module PSFzf
+    Set-PsFzfOption -PSReadlineChordProvider 'Ctrl+t' -PSReadlineChordReverseHistory 'Ctrl+r'
+}
+if (Get-Command zoxide -ErrorAction SilentlyContinue) {
+    Invoke-Expression (& { (zoxide init powershell | Out-String) })
+}
+### END CLI TOOLS ###
+'@
+    $profileText = Merge-ProfileBlock -Text $profileText -Begin '### BEGIN CLI TOOLS ###' -End '### END CLI TOOLS ###' -Block $toolsBlock -Name 'CLI tools'
 }
 
 $rainScript = @'
@@ -244,3 +294,49 @@ try {
 }
 
 Write-Output 'Matrix theme configured. Open a new PowerShell 7 session and type matrix; press Ctrl+C to stop.'
+
+if ($SkipTools) { return }
+
+if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+    throw 'winget was not found. Install App Installer from the Microsoft Store, then run this again.'
+}
+$failed = [System.Collections.Generic.List[string]]::new()
+foreach ($id in $cliTools) {
+    $null = winget list --id $id --exact --source winget --accept-source-agreements --disable-interactivity 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Output "Already installed: $id"
+        continue
+    }
+    Write-Output "Installing: $id"
+    winget install --id $id --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "winget could not install $id (exit code $LASTEXITCODE)."
+        $failed.Add($id)
+    }
+}
+
+if (Get-Module -ListAvailable -Name PSFzf) {
+    Write-Output 'Already installed: PSFzf module'
+} else {
+    Write-Output 'Installing: PSFzf module (current user)'
+    Install-Module -Name PSFzf -Scope CurrentUser -Repository PSGallery -Force
+}
+
+# delta as git's pager. Undo with: git config --global --unset core.pager (and the others below).
+$gitExe = Get-Command git -ErrorAction SilentlyContinue
+if (-not $gitExe) {
+    Write-Warning 'git was not found, so delta was not set as its pager.'
+} else {
+    $oldPager = git config --global --get core.pager
+    if ($oldPager -and $oldPager -ne 'delta') { Write-Output "Replacing git core.pager (was: $oldPager)" }
+    git config --global core.pager delta
+    git config --global interactive.diffFilter 'delta --color-only'
+    git config --global delta.navigate true
+    git config --global merge.conflictStyle zdiff3
+    Write-Output 'git now shows diffs through delta.'
+}
+
+if ($failed.Count -gt 0) {
+    throw "These tools did not install: $($failed -join ', '). Run winget install --id <id> --exact to see why."
+}
+Write-Output 'CLI tools ready. Open a new terminal tab so PATH and the profile reload, then try Ctrl+T, Ctrl+R and z.'
