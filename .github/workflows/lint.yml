@@ -38,8 +38,8 @@ jobs:
             exit 0
           }
 
-          # Install the linter module only when there are scripts to analyze.
-          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
-          foreach ($scriptPath in $changedScripts) {
-            Invoke-ScriptAnalyzer -Path $scriptPath -EnableExit
-          }
+          # Install the linter module only when there are scripts to analyze. Lint with the same
+          # pinned version and kit rules as ./build.ps1, so CI and local runs agree.
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.24.0 -Force -Scope CurrentUser
+          ./build.ps1 -Task Lint -Path $changedScripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
