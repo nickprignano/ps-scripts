@@ -241,6 +241,13 @@ paging, disk load and latency, driver interrupt time, and per-app CPU, memory an
 event log for firmware speed limits and app hangs. Limits: counter names are English, so it needs
 English Windows for now, and graphics and network load aren't measured yet.
 
+Driver and firmware checks: every audit compares the installed kernel drivers with a short built-in
+list of drivers that attackers abuse to switch off security software (a name match, flagged as
+fuzzy), and shows the BIOS date and the running CPU microcode revision. `-VulnScan` adds the exact
+checks: it hashes every kernel driver and compares it with the [LOLDrivers](https://www.loldrivers.io)
+list, and on Intel CPUs compares the microcode revision with
+[Intel's published microcode](https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files).
+
 ## Terminal setup
 
 `Set-MatrixTerminal.ps1` sets up Windows Terminal and the PowerShell 7 profile for the current

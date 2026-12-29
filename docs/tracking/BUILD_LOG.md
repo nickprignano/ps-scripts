@@ -120,3 +120,27 @@ disposition in the next session log and roll-up.
   laptop under Windows PowerShell 5.1, normal user, no Error rows, reports without BOM.
 - **Not covered:** admin runs, non-English Windows (counter names are English), GPU and network
   load. Spec v0.4.0 trust fixes are still to do.
+
+### 2026-12-29: WinHealth v0.3.3, driver and firmware checks
+
+- **Status:** PR open. Outcome: WinHealth flags known vulnerable or malicious kernel drivers and
+  shows whether the BIOS and CPU microcode look out of date.
+- **What changed:** `drivers.knownbad` (offline, every run): registered kernel drivers plus unregistered
+  `.sys` files in System32\drivers, matched by file name against a built-in list of 23 abused drivers
+  (ThrottleStop, RTCore64, WinRing0, DBUtil and others). Name-only, so always Warn with steps to
+  confirm. `firmware.bios` and `firmware.microcode` (Info): BIOS version, date and age; running
+  microcode revision and whether Windows replaced the BIOS one. With `-VulnScan`: `vulns.drivers`
+  hashes every driver (SHA-256) against the LOLDrivers CSV (loldrivers.io, GitHub fallback); Problem
+  if a match is running, starts with Windows or is listed as malicious, else Warn. Same name with a
+  different hash is a separate Info row. A hash run turns the name-only Warn into Info.
+  `vulns.microcode` compares the revision with Intel's release notes; Warn only when Intel's newer
+  revision is over 180 days old, since OEM BIOS and Windows Update ship it later. AMD is Skipped.
+- **Checks:** `./build.ps1 -Task Lint -Path windows/WinHealth.ps1` clean on PowerShell 7.5.4 (Linux).
+  The new functions were run on Linux with mocked CIM and registry data, the real LOLDrivers CSV
+  (720 entries, 2,237 hashes) and Intel's real release notes: a ThrottleStop hash match came out
+  Problem, an RTCore64 with another hash came out Info, and an i7-11800H at 0x52 came out Warn
+  against Intel's 0x58.
+- **Not covered:** not run on Windows yet. Authenticode-hash matches (some LOLDrivers entries list
+  only those) are not computed. Unreadable driver files are counted, not hashed; run as admin to
+  hash all of them.
+

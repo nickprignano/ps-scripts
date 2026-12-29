@@ -35,6 +35,10 @@
       NIST National Vulnerability Database (services.nvd.nist.gov). Only app names
       and versions are sent. Apps matched by name alone are flagged as fuzzy matches,
       with steps to confirm them.
+    - Drivers: downloads the LOLDrivers list (loldrivers.io, GitHub as a fallback) and
+      compares the SHA-256 hash of every kernel driver with it. Nothing is sent.
+    - CPU microcode (Intel only): downloads Intel's microcode release notes from GitHub
+      and compares the newest revision for this CPU with the one running.
     Without an NVD API key the app lookups are rate limited to about one every 6 seconds.
 
 .PARAMETER NvdItemName
@@ -101,7 +105,7 @@ param(
     [ValidateRange(2, 60)][int]$IntervalSeconds = 5
 )
 
-$ScriptVersion = '0.3.2'
+$ScriptVersion = '0.3.3'
 $script:Results = New-Object System.Collections.Generic.List[object]
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -592,6 +596,170 @@ function Test-Driver {
     }
     Add-Result 'drivers.age' 'Drivers' 'Graphics, network, audio and camera drivers' $status `
         ('{0} older than 3 years' -f $old.Count) -Items $items -Advice $advice
+}
+
+# ---- Kernel drivers: inventory, known-vulnerable names, firmware ----
+
+# File names of kernel drivers that attackers load to switch off security software
+# ("bring your own vulnerable driver"). A name match is only a lead: the same name can be a
+# fixed build. -VulnScan confirms by SHA-256 hash against the LOLDrivers list.
+$KnownBadDriverNames = @{
+    'throttlestop.sys'   = 'ThrottleStop (CVE-2025-7771)'
+    'rtcore64.sys'       = 'MSI Afterburner / RivaTuner (CVE-2019-16098)'
+    'rtcore32.sys'       = 'MSI Afterburner / RivaTuner (CVE-2019-16098)'
+    'winring0.sys'       = 'WinRing0, used by many fan, RGB and monitoring tools (CVE-2020-14979)'
+    'winring0x64.sys'    = 'WinRing0, used by many fan, RGB and monitoring tools (CVE-2020-14979)'
+    'ntiolib.sys'        = 'MSI utilities'
+    'ntiolib_x64.sys'    = 'MSI utilities'
+    'dbutil_2_3.sys'     = 'Dell firmware update utility (CVE-2021-21551)'
+    'gdrv.sys'           = 'Gigabyte utilities (CVE-2018-19320)'
+    'iqvw64e.sys'        = 'Intel network adapter diagnostics (CVE-2015-2291)'
+    'mhyprot2.sys'       = 'Genshin Impact anti-cheat (CVE-2020-36603)'
+    'zam64.sys'          = 'Zemana anti-malware (CVE-2021-31728)'
+    'zamguard64.sys'     = 'Zemana anti-malware (CVE-2021-31728)'
+    'aswarpot.sys'       = 'Avast anti-rootkit (CVE-2022-26522)'
+    'capcom.sys'         = 'Capcom anti-cheat'
+    'asio.sys'           = 'ASUS utilities'
+    'asio2.sys'          = 'ASUS utilities'
+    'asio3.sys'          = 'ASUS utilities'
+    'inpoutx64.sys'      = 'InpOut hardware access library'
+    'winio64.sys'        = 'WinIo hardware access library'
+    'phymemx64.sys'      = 'PhyMem physical memory access'
+    'amifldrv64.sys'     = 'AMI firmware flash utility'
+    'truesight.sys'      = 'Adlice TrueSight anti-rootkit'
+}
+
+# Turns the path forms Windows uses for driver services into a normal file path.
+function Resolve-DriverPath([string]$PathName) {
+    if (-not $PathName) { return $null }
+    $p = $PathName.Trim().Trim('"')
+    $root = $env:SystemRoot; if (-not $root) { $root = 'C:\Windows' }
+    if ($p -match '^\\\?\?\\') { $p = $p.Substring(4) }
+    if ($p -match '^\\SystemRoot\\') { $p = Join-Path $root $p.Substring(12) }
+    elseif ($p -match '^%SystemRoot%\\') { $p = Join-Path $root $p.Substring(13) }
+    elseif ($p -match '^(System32|SysWOW64)\\') { $p = Join-Path $root $p }
+    return [Environment]::ExpandEnvironmentVariables($p)
+}
+
+# Every kernel driver Windows knows about (registered services), plus any .sys file in
+# System32\drivers that no service points to. Read once and reused by later checks.
+function Get-DriverInventory {
+    if ($script:DriverInventory) { return $script:DriverInventory }
+    $list = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    foreach ($d in @(Get-CimInstance Win32_SystemDriver)) {
+        $path = Resolve-DriverPath $d.PathName
+        if (-not $path) { continue }
+        $key = $path.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $list.Add([pscustomobject]@{
+                Service   = $d.Name
+                Name      = $d.DisplayName
+                Path      = $path
+                FileName  = (Split-Path $path -Leaf).ToLowerInvariant()
+                State     = $d.State
+                StartMode = $d.StartMode
+            })
+    }
+    $root = $env:SystemRoot; if (-not $root) { $root = 'C:\Windows' }
+    $dir = Join-Path $root 'System32\drivers'
+    foreach ($f in @(Get-ChildItem -Path $dir -Filter '*.sys' -File -ErrorAction SilentlyContinue)) {
+        $key = $f.FullName.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $list.Add([pscustomobject]@{
+                Service = ''; Name = ''; Path = $f.FullName; FileName = $f.Name.ToLowerInvariant()
+                State = 'Not registered'; StartMode = ''
+            })
+    }
+    $script:DriverInventory = $list.ToArray()
+    return $script:DriverInventory
+}
+
+# Running, or set to start with Windows, means an attacker can use it without installing anything.
+function Test-DriverActive($Driver) {
+    return ($Driver.State -eq 'Running' -or $Driver.StartMode -in 'Boot', 'System', 'Auto')
+}
+
+function Get-DriverCompany([string]$Path) {
+    try { return (Get-Item -LiteralPath $Path -ErrorAction Stop).VersionInfo.CompanyName } catch { return '' }
+}
+
+function Test-VulnerableDriverName {
+    $inv = @(Get-DriverInventory)
+    $hits = @($inv | Where-Object { $KnownBadDriverNames.ContainsKey($_.FileName) -and (Test-Path -LiteralPath $_.Path) })
+    if ($hits.Count -eq 0) {
+        Add-Result 'drivers.knownbad' 'Drivers' 'Drivers with known-vulnerable names' OK '0' `
+            -Detail ('Compared {0} kernel drivers with a built-in list of {1} drivers that attackers are known to abuse. Run with -VulnScan to check every driver by hash against the full LOLDrivers list.' -f $inv.Count, $KnownBadDriverNames.Count)
+        return
+    }
+    $items = $hits | ForEach-Object {
+        [pscustomobject]@{
+            File = $_.FileName; KnownAs = $KnownBadDriverNames[$_.FileName]; Company = (Get-DriverCompany $_.Path)
+            State = $_.State; StartMode = $_.StartMode; Service = $_.Service; Path = $_.Path
+        }
+    }
+    $active = @($hits | Where-Object { Test-DriverActive $_ })
+    $value = '{0} found, {1} running or starting with Windows (name match only)' -f $hits.Count, $active.Count
+    Add-Result 'drivers.knownbad' 'Drivers' 'Drivers with known-vulnerable names' Warn $value -Items $items `
+        -Detail 'Fuzzy match: the file name matches a driver that attackers abuse to turn off security software, but a newer build with the same name may be fixed. Any program on the PC can use a vulnerable driver once it is loaded.' `
+        -Advice ('To confirm: run again with -VulnScan (compares the SHA-256 hash with LOLDrivers), or run Get-FileHash -Algorithm SHA256 on the path and search the hash at https://www.loldrivers.io. If it is confirmed, update or uninstall the app that installed it (the Company column says whose it is), then restart. Do not delete the .sys file by hand. Keep Memory integrity and the Microsoft vulnerable driver blocklist on, since they stop many of these from loading.')
+}
+
+function Test-Firmware {
+    $cat = 'Firmware'
+    $bios = Get-CimInstance Win32_BIOS
+    $cs = Get-CimInstance Win32_ComputerSystem
+    if ($bios.ReleaseDate) {
+        $ageYears = ((Get-Date) - $bios.ReleaseDate).TotalDays / 365.25
+        Add-Result 'firmware.bios' $cat 'BIOS/UEFI version' Info `
+            ('{0}, dated {1:yyyy-MM-dd} ({2:N1} years old)' -f $bios.SMBIOSBIOSVersion, $bios.ReleaseDate, $ageYears) `
+            -Detail ('{0} {1}. BIOS updates carry CPU microcode and firmware security fixes. Windows Update installs some of them, but many laptops only get them from the maker''s support page or update app.' -f $cs.Manufacturer, $cs.Model) `
+            -Advice 'Every few months, compare this version with the newest on the laptop maker''s support page for this model. Before a BIOS update, save your BitLocker recovery key and plug in the charger.'
+    }
+    else {
+        Add-Result 'firmware.bios' $cat 'BIOS/UEFI version' Info ([string]$bios.SMBIOSBIOSVersion) -Detail 'Windows did not report a release date.'
+    }
+
+    $mc = Get-CpuMicrocode
+    if (-not $mc) {
+        Add-Result 'firmware.microcode' $cat 'CPU microcode' Skipped 'Not reported'
+        return
+    }
+    $detail = '{0}. CPU signature {1}.' -f $mc.CpuName, $mc.SignatureText
+    if ($null -ne $mc.BiosRevision -and $mc.BiosRevision -ne $mc.Revision) {
+        $detail += ' The BIOS loaded revision 0x{0:x}, and Windows replaced it with a newer one at startup.' -f $mc.BiosRevision
+    }
+    $advice = ''
+    if ($mc.Vendor -eq 'GenuineIntel') { $advice = 'Run with -VulnScan to compare this with Intel''s newest published microcode for this CPU.' }
+    Add-Result 'firmware.microcode' $cat 'CPU microcode' Info ('Revision 0x{0:x}' -f $mc.Revision) -Detail $detail -Advice $advice
+}
+
+# Running microcode revision from the registry, plus the CPU signature (family-model-stepping).
+function Get-CpuMicrocode {
+    $key = 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0'
+    $cur = Get-RegValue $key 'Update Revision'
+    if (-not $cur -or $cur.Count -lt 8) { return $null }
+    $prev = Get-RegValue $key 'Previous Update Revision'
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $sig = 0
+    if ($cpu.ProcessorId -and $cpu.ProcessorId.Length -ge 8) {
+        $sig = [Convert]::ToUInt32($cpu.ProcessorId.Substring($cpu.ProcessorId.Length - 8), 16)
+    }
+    $stepping = $sig -band 0xF
+    $model = (($sig -shr 4) -band 0xF) -bor ((($sig -shr 16) -band 0xF) -shl 4)
+    $family = (($sig -shr 8) -band 0xF) + (($sig -shr 20) -band 0xFF)
+    $biosRev = $null
+    if ($prev -and $prev.Count -ge 8) { $biosRev = [BitConverter]::ToUInt32([byte[]]$prev, 4) }
+    return [pscustomobject]@{
+        Vendor        = $cpu.Manufacturer
+        CpuName       = ($cpu.Name -replace '\s+', ' ').Trim()
+        Revision      = [BitConverter]::ToUInt32([byte[]]$cur, 4)
+        BiosRevision  = $biosRev
+        Signature     = '{0:x2}-{1:x2}-{2:x2}' -f $family, $model, $stepping
+        SignatureText = '{0:X8} (family-model-stepping {1:x2}-{2:x2}-{3:x2})' -f $sig, $family, $model, $stepping
+    }
 }
 
 function Test-Process {
@@ -1595,6 +1763,157 @@ function Test-VulnApp {
         -Advice 'Updating everything at once: winget upgrade --all (review the list first).'
 }
 
+# ---- Drivers: every kernel driver hashed and compared with LOLDrivers ----
+
+# Parses the LOLDrivers CSV into a SHA-256 lookup and a set of listed file names.
+function ConvertFrom-LolDriverCsv([string]$Text) {
+    $byHash = @{}; $names = @{}
+    foreach ($row in @($Text | ConvertFrom-Csv)) {
+        $entry = [pscustomobject]@{ Id = $row.Id; Category = $row.Category; Tags = $row.Tags }
+        foreach ($h in @($row.KnownVulnerableSamples_SHA256 -split '[,\s]+')) {
+            if ($h -match '^[0-9a-fA-F]{64}$') { $byHash[$h.ToLowerInvariant()] = $entry }
+        }
+        foreach ($t in @($row.Tags -split '[,;\s]+')) {
+            $t = $t.Trim("[]'`" ").ToLowerInvariant()
+            if ($t -like '*.sys') { $names[$t] = $entry }
+        }
+    }
+    return [pscustomobject]@{ ByHash = $byHash; Names = $names }
+}
+
+function Get-LolDriverList {
+    $sources = 'https://www.loldrivers.io/api/drivers.csv',
+        'https://raw.githubusercontent.com/magicsword-io/LOLDrivers/main/loldrivers.io/content/api/drivers.csv'
+    $lastError = $null
+    foreach ($uri in $sources) {
+        try {
+            $text = Invoke-VulnWeb $uri
+            if ($text -is [byte[]]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+            $list = ConvertFrom-LolDriverCsv ([string]$text)
+            if ($list.ByHash.Count -gt 100) { return $list }
+            $lastError = "$uri returned only $($list.ByHash.Count) hashes"
+        }
+        catch { $lastError = "${uri}: $($_.Exception.Message)" }
+    }
+    throw "Could not download the LOLDrivers list. $lastError"
+}
+
+function Test-VulnDriver {
+    $cat = $VulnCategory
+    $list = Get-LolDriverList
+    $inv = @(Get-DriverInventory)
+    $hashed = 0; $unreadable = 0
+    $hits = New-Object System.Collections.Generic.List[object]
+    $sameName = New-Object System.Collections.Generic.List[object]
+    foreach ($d in $inv) {
+        if (-not (Test-Path -LiteralPath $d.Path)) { continue }
+        $h = $null
+        try { $h = (Get-FileHash -LiteralPath $d.Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant(); $hashed++ }
+        catch { $unreadable++; continue }
+        $row = [pscustomobject]@{
+            File = $d.FileName; Company = (Get-DriverCompany $d.Path); State = $d.State; StartMode = $d.StartMode
+            Service = $d.Service; Path = $d.Path; SHA256 = $h; Listed = ''; Link = ''
+        }
+        if ($list.ByHash.ContainsKey($h)) {
+            $e = $list.ByHash[$h]
+            $row.Listed = $e.Category; $row.Link = 'https://www.loldrivers.io/drivers/{0}/' -f $e.Id
+            $row | Add-Member -NotePropertyName Active -NotePropertyValue (Test-DriverActive $d)
+            $hits.Add($row)
+        }
+        elseif ($list.Names.ContainsKey($d.FileName)) {
+            $row.Listed = 'same name, different file'
+            $row.Link = 'https://www.loldrivers.io/drivers/{0}/' -f $list.Names[$d.FileName].Id
+            $sameName.Add($row)
+        }
+    }
+    $note = 'Hashed {0} of {1} kernel driver files against {2} known-bad hashes from LOLDrivers (loldrivers.io).' -f $hashed, $inv.Count, $list.ByHash.Count
+    if ($unreadable -gt 0) {
+        $note += ' {0} could not be read' -f $unreadable
+        if (-not $IsAdmin) { $note += '; run as administrator to hash them too' }
+        $note += '.'
+    }
+    $note += ' A file-hash match is exact. LOLDrivers also lists some drivers only by Authenticode hash, which this check does not compute.'
+
+    if ($hits.Count -gt 0) {
+        $bad = @($hits | Where-Object { $_.Active -or $_.Listed -eq 'malicious' })
+        $status = 'Warn'; if ($bad.Count -gt 0) { $status = 'Problem' }
+        Add-Result 'vulns.drivers' $cat 'Known vulnerable or malicious drivers' $status `
+            ('{0} confirmed by hash, {1} running, starting with Windows or malicious' -f $hits.Count, $bad.Count) `
+            -Items ($hits | Select-Object File, Listed, Company, State, StartMode, Service, Path, SHA256, Link) -Detail $note `
+            -Advice 'Update or uninstall the app that installed each driver (Company and Service say whose it is), restart, then run this again. Do not delete the .sys file by hand, which can stop Windows from starting. A "malicious" entry is malware, not a buggy driver: run a Microsoft Defender Offline scan. Keep Memory integrity and the Microsoft vulnerable driver blocklist on.'
+    }
+    else {
+        Add-Result 'vulns.drivers' $cat 'Known vulnerable or malicious drivers' OK '0 confirmed by hash' -Detail $note
+    }
+    # The hash check settles the name-only leads from the Drivers section.
+    foreach ($r in @($script:Results | Where-Object { $_.id -eq 'drivers.knownbad' -and $_.status -eq 'Warn' })) {
+        $r.status = 'Info'
+        $r.advice = 'Settled by the hash check: see "Known vulnerable or malicious drivers" under Vulnerabilities.'
+    }
+    if ($sameName.Count -gt 0) {
+        Add-Result 'vulns.drivers.name' $cat 'Drivers that share a name with a listed one' Info ([string]$sameName.Count) `
+            -Items ($sameName | Select-Object File, Company, State, StartMode, Path, SHA256, Link) `
+            -Detail 'Fuzzy match: same file name as a driver on LOLDrivers, but a different hash. Usually a fixed or unlisted build.' `
+            -Advice 'To validate: open the Link and compare the version and signer with the file''s Properties > Details tab. If the app that installed it has an update, install it.'
+    }
+}
+
+# ---- CPU microcode: compare with Intel's newest published revision ----
+
+# Reads Intel's microcode release notes (newest release first) and returns the newest
+# revision for a family-model-stepping signature like '06-8d-01', with its release name.
+function Find-IntelMicrocode([string[]]$Lines, [string]$Signature) {
+    $release = ''; $section = ''; $best = $null
+    foreach ($line in $Lines) {
+        if ($line -match '^##\s+\[?(microcode-\d{8})') {
+            if ($best) { return $best }
+            $release = $Matches[1]; $section = ''; continue
+        }
+        if ($line -match '^###\s+(.+)$') { $section = $Matches[1]; continue }
+        if ($section -match 'Removed') { continue }
+        if ($line -notmatch '\|\s*([0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2})/[0-9a-fA-F]{2}\s*\|(.*)$') { continue }
+        if ($Matches[1].ToLowerInvariant() -ne $Signature) { continue }
+        $revs = @([regex]::Matches($Matches[2], '\b[0-9a-fA-F]{8}\b') | ForEach-Object { $_.Value })
+        if ($revs.Count -eq 0) { continue }
+        $rev = [Convert]::ToUInt32($revs[-1], 16)
+        $product = ($line -split '\|')[-1].Trim(); if (-not $product) { $product = ($line -split '\|')[-2].Trim() }
+        if (-not $best -or $rev -gt $best.Revision) {
+            $best = [pscustomobject]@{ Revision = $rev; Release = $release; Product = $product }
+        }
+    }
+    return $best
+}
+
+function Test-VulnMicrocode {
+    $cat = $VulnCategory
+    $mc = Get-CpuMicrocode
+    if (-not $mc) { Add-Result 'vulns.microcode' $cat 'CPU microcode' Skipped 'Not reported'; return }
+    if ($mc.Vendor -ne 'GenuineIntel') {
+        Add-Result 'vulns.microcode' $cat 'CPU microcode' Skipped ('{0} CPU' -f $mc.Vendor) `
+            -Detail 'Only Intel publishes a machine-readable microcode list. AMD microcode reaches the PC through BIOS updates.' `
+            -Advice 'Check the laptop maker''s support page for BIOS updates.'
+        return
+    }
+    $text = Invoke-VulnWeb 'https://raw.githubusercontent.com/intel/Intel-Linux-Processor-Microcode-Data-Files/main/releasenote.md'
+    $latest = Find-IntelMicrocode -Lines ([string]$text -split "`r?`n") -Signature $mc.Signature
+    if (-not $latest) {
+        Add-Result 'vulns.microcode' $cat 'CPU microcode' Info ('Revision 0x{0:x}, not in Intel''s list' -f $mc.Revision) `
+            -Detail ('Intel''s release notes have no entry for signature {0}. Older CPUs drop off the list when Intel stops updating them.' -f $mc.Signature)
+        return
+    }
+    $detail = 'Intel''s newest for this CPU ({0}) is revision 0x{1:x}, in {2}. Source: github.com/intel/Intel-Linux-Processor-Microcode-Data-Files.' -f $latest.Product, $latest.Revision, $latest.Release
+    if ($mc.Revision -ge $latest.Revision) {
+        Add-Result 'vulns.microcode' $cat 'CPU microcode' OK ('Revision 0x{0:x}, up to date' -f $mc.Revision) -Detail $detail
+        return
+    }
+    # Laptop makers and Windows Update ship Intel's microcode weeks to months after Intel does.
+    $released = [datetime]::ParseExact($latest.Release.Substring(10), 'yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+    $status = 'Info'; if (((Get-Date) - $released).TotalDays -gt 180) { $status = 'Warn' }
+    Add-Result 'vulns.microcode' $cat 'CPU microcode' $status ('Revision 0x{0:x}, Intel has 0x{1:x}' -f $mc.Revision, $latest.Revision) `
+        -Detail ($detail + ' Microcode fixes CPU flaws such as speculative execution bugs.') `
+        -Advice 'Install any BIOS update on the laptop maker''s support page for this model, and keep Windows Update current, since both deliver microcode. If the maker has nothing newer, there is nothing to do by hand; Intel''s list is for Linux and reaches Windows PCs later.'
+}
+
 # ---------------------------------------------------------------------------
 # Investigation mode (-Investigate). Read-only: it samples performance counters,
 # the process list and the event log for a few minutes, then names the likely
@@ -2030,6 +2349,8 @@ Invoke-Check 'Startup' { Test-Startup }
 Invoke-Check 'Storage' { Test-Storage }
 Invoke-Check 'Power' { Test-Power }
 Invoke-Check 'Drivers' { Test-Driver }
+Invoke-Check 'Drivers: known-vulnerable names' { Test-VulnerableDriverName }
+Invoke-Check 'Firmware' { Test-Firmware }
 Invoke-Check 'Processes' { Test-Process }
 Invoke-Check 'Security' { Test-Security }
 Invoke-Check 'Stability' { Test-Stability }
@@ -2048,12 +2369,14 @@ if ($VulnScan) {
     $script:NvdKey = $null
     try { $script:NvdKey = Get-NvdApiKey } catch { Write-Host '    Could not get an NVD API key; continuing without one.' -ForegroundColor DarkYellow }
     Invoke-Check 'Vulnerabilities: apps' { Test-VulnApp }
+    Invoke-Check 'Vulnerabilities: drivers' { Test-VulnDriver }
+    Invoke-Check 'Vulnerabilities: CPU microcode' { Test-VulnMicrocode }
     $script:NvdKey = $null
     Remove-Variable NvdApiKey -ErrorAction SilentlyContinue
 }
 else {
     Add-Result 'vulns.notrun' $VulnCategory 'Known vulnerabilities (CVEs)' Skipped 'Not checked' `
-        -Advice 'Run again with -VulnScan to compare Windows and outdated apps against Microsoft and NVD vulnerability data. It goes online and takes a few minutes.'
+        -Advice 'Run again with -VulnScan to compare Windows, outdated apps, kernel drivers and CPU microcode against Microsoft, NVD, LOLDrivers and Intel data. It goes online and takes a few minutes.'
 }
 }
 
