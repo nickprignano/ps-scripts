@@ -46,10 +46,10 @@ try {
         Import-PinnedModule -Name PSScriptAnalyzer -Version $AnalyzerVersion
         $settings = Join-Path (Join-Path 'kit' 'analyzer') 'PSScriptAnalyzerSettings.psd1'
         $compat = Join-Path (Join-Path 'kit' 'analyzer') 'WindowsPowerShell51.psd1'
-        $targets = if ($Path) { @($Path) } else {
+        $targets = @(if ($Path) { $Path } else {
             @(Get-ChildItem -Path 'kit', 'github', 'build.ps1' -Recurse -Include '*.ps1', '*.psm1' -File |
                     Where-Object { $_.FullName -notmatch '[\\/]tests[\\/]' } | ForEach-Object FullName)
-        }
+        })   # @() around the whole if: one -Path value would otherwise unroll to a string (L-001)
         foreach ($t in $targets) {
             $findings = @(Invoke-ScriptAnalyzer -Path $t -Settings $settings)
             $text = (Get-Content -LiteralPath $t -TotalCount 3) -join "`n"
