@@ -1,3 +1,4 @@
+#Requires -Version 7.4
 # Research project, use at your own risk, no warranty.
 # Engine tests for WinPulse. Offline, any OS: they feed made-up samples to the engine and check
 # which signatures alert. The Windows sampler in WinPulse.ps1 is only parsed here.
