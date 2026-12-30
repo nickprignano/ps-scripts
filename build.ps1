@@ -11,7 +11,7 @@
 
     -Task Lint   PSScriptAnalyzer with the kit settings and custom rules, plus the 5.1 profile
                  on scripts that declare #Requires -Version 5.1.
-    -Task Test   Pester on kit/tests and github/tests.
+    -Task Test   Pester on kit/tests, github/tests and the WinPulse engine tests.
     -Task All    both (default).
 
     To run the tests under Windows PowerShell 5.1 as well (CI does):
@@ -47,7 +47,7 @@ try {
         $settings = Join-Path (Join-Path 'kit' 'analyzer') 'PSScriptAnalyzerSettings.psd1'
         $compat = Join-Path (Join-Path 'kit' 'analyzer') 'WindowsPowerShell51.psd1'
         $targets = @(if ($Path) { $Path } else {
-            @(Get-ChildItem -Path 'kit', 'github', 'build.ps1' -Recurse -Include '*.ps1', '*.psm1' -File |
+            @(Get-ChildItem -Path 'kit', 'github', (Join-Path 'windows' 'WinPulse'), 'build.ps1' -Recurse -Include '*.ps1', '*.psm1' -File |
                     Where-Object { $_.FullName -notmatch '[\\/]tests[\\/]' } | ForEach-Object FullName)
         })   # @() around the whole if: one -Path value would otherwise unroll to a string (L-001)
         foreach ($t in $targets) {
@@ -65,7 +65,7 @@ try {
         Import-PinnedModule -Name PSScriptAnalyzer -Version $AnalyzerVersion
         Import-PinnedModule -Name Pester -Version $PesterVersion
         $config = New-PesterConfiguration
-        $config.Run.Path = @((Join-Path 'kit' 'tests'), (Join-Path 'github' 'tests'))
+        $config.Run.Path = @((Join-Path 'kit' 'tests'), (Join-Path 'github' 'tests'), (Join-Path (Join-Path 'windows' 'tests') 'WinPulse.Tests.ps1'))
         $config.Run.PassThru = $true
         $config.Output.Verbosity = 'Detailed'
         $result = Invoke-Pester -Configuration $config
