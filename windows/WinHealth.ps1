@@ -13,6 +13,9 @@
     need PowerShell to be run as administrator, and the report marks those as Skipped
     when they could not run.
 
+    The "Ransomware readiness" section adds controlled folder access, Defender's ransomware
+    rule and a backup check, then sums up the rows that matter most against ransomware.
+
     The "Security hardening" section checks the built-in Windows protections that shrink
     a laptop's attack surface (account, Defender, Core isolation, BitLocker, open remote
     access). It only reads settings; each finding says where to change it by hand.
@@ -1274,6 +1277,220 @@ function Test-HardeningExposure {
 }
 
 # ---------------------------------------------------------------------------
+# Ransomware readiness (read-only). Adds what the hardening checks leave out
+# (controlled folder access, the ransomware rule, backups), then sums up the rows
+# that matter most for ransomware without checking anything twice.
+# ---------------------------------------------------------------------------
+
+$RansomCategory = 'Ransomware readiness'
+
+# The person signed in at the console. An elevated window can run as a separate admin
+# account (finding F1), so per-user settings are read from the console user's profile and
+# registry hive instead of the current account's.
+function Get-ConsoleUserContext {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $ctx = [pscustomobject]@{
+        Name = $me.Name; Sid = $me.User.Value; Profile = $env:USERPROFILE; RegRoot = 'HKCU:'; IsOther = $false; Note = ''
+    }
+    $console = $null
+    try { $console = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName } catch { Write-Verbose $_.Exception.Message }
+    if (-not $console -or $console -eq $me.Name) { return $ctx }
+    try {
+        $sid = (New-Object Security.Principal.NTAccount($console)).Translate([Security.Principal.SecurityIdentifier]).Value
+        $prof = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction Stop).LocalPath
+        if ($sid -and $prof -and (Test-Path "Registry::HKEY_USERS\$sid")) {
+            $ctx.Name = $console; $ctx.Sid = $sid; $ctx.Profile = $prof; $ctx.RegRoot = "Registry::HKEY_USERS\$sid"; $ctx.IsOther = $true
+            $ctx.Note = 'Per-user backup settings were read for {0}, the signed-in user, not {1}, the account running this window.' -f $console, $me.Name
+            return $ctx
+        }
+    }
+    catch { Write-Verbose $_.Exception.Message }
+    $ctx.Note = 'This window runs as {0} but {1} is signed in, and WinHealth could not read {1}''s settings. Per-user backup results below are for {0}; run WinHealth from a normal window to check {1}.' -f $me.Name, $console
+    return $ctx
+}
+
+# Newest write time of any file under a folder, or $null.
+function Get-NewestWrite([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $f = Get-ChildItem -LiteralPath $Path -File -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($f) { return $f.LastWriteTime }
+    return $null
+}
+
+# Backup apps found in the installed-programs list. Detection only: WinHealth never runs them.
+$BackupAppPattern = 'Kopia|Veeam Agent|Macrium|Acronis|Duplicati|Backblaze|\bArq\b|AOMEI Backupper|EaseUS Todo|Paragon Backup|Carbonite|IDrive|Cobian|SyncBack|Duplicacy|UrBackup|Restic'
+
+function Test-RansomBackup($Ctx) {
+    $cat = $RansomCategory
+    $found = New-Object System.Collections.Generic.List[object]
+    $stale = $false
+
+    # Kopia (planned for this laptop): repository config and log activity in the user's profile.
+    $kopiaCfg = Join-Path $Ctx.Profile 'AppData\Roaming\kopia\repository.config'
+    if (Test-Path -LiteralPath $kopiaCfg) {
+        $type = 'unknown storage'
+        try { $type = ([IO.File]::ReadAllText($kopiaCfg) | ConvertFrom-Json).storage.type } catch { Write-Verbose $_.Exception.Message }
+        $last = Get-NewestWrite (Join-Path $Ctx.Profile 'AppData\Local\kopia')
+        $found.Add([pscustomobject]@{ Backup = 'Kopia'; Where = "repository on $type"; LastActivity = $(if ($last) { $last.ToString('yyyy-MM-dd') } else { 'unknown' }) })
+        if ($last -and $last -lt (Get-Date).AddDays(-14)) { $stale = $true }
+    }
+
+    # File History: configured when its config files exist in the user's profile.
+    $fhDir = Join-Path $Ctx.Profile 'AppData\Local\Microsoft\Windows\FileHistory\Configuration'
+    if (Test-Path -LiteralPath (Join-Path $fhDir 'Config1.xml')) {
+        $last = Get-NewestWrite $fhDir
+        $found.Add([pscustomobject]@{ Backup = 'File History'; Where = 'external drive or network folder'; LastActivity = $(if ($last) { $last.ToString('yyyy-MM-dd') } else { 'unknown' }) })
+        if ($last -and $last -lt (Get-Date).AddDays(-14)) { $stale = $true }
+    }
+
+    # Backup and Restore (Windows 7): event 4 is a successful backup.
+    $ev = @(Get-EventList @{ LogName = 'Microsoft-Windows-Backup'; Id = 4 } 1)
+    if ($ev.Count -gt 0) {
+        $found.Add([pscustomobject]@{ Backup = 'Backup and Restore (Windows 7)'; Where = 'backup drive'; LastActivity = $ev[0].TimeCreated.ToString('yyyy-MM-dd') })
+        if ($ev[0].TimeCreated -lt (Get-Date).AddDays(-14)) { $stale = $true }
+    }
+
+    # Third-party backup apps.
+    $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        ($Ctx.RegRoot + '\Software\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    $apps = @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -match $BackupAppPattern } | Select-Object -ExpandProperty DisplayName -Unique)
+    foreach ($a in $apps) {
+        if ($a -match 'Kopia' -and ($found | Where-Object Backup -eq 'Kopia')) { continue }
+        $found.Add([pscustomobject]@{ Backup = $a; Where = 'installed app (WinHealth cannot see its schedule)'; LastActivity = 'unknown' })
+    }
+
+    # OneDrive folder backup: Documents redirected into OneDrive.
+    $docs = Get-RegValue ($Ctx.RegRoot + '\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') 'Personal'
+    $oneDrive = [bool]($docs -and $docs -match 'OneDrive')
+
+    $detail = 'Ransomware encrypts every copy it can reach, so the copy that saves you is one that is unplugged, or in cloud storage that keeps old versions it cannot delete (for example S3 with Object Lock). WinHealth can see that a backup is set up, not that the copy is out of reach or restores.'
+    if ($Ctx.Note) { $detail += ' ' + $Ctx.Note }
+    $items = @($found.ToArray())
+    if ($oneDrive) { $items += [pscustomobject]@{ Backup = 'OneDrive folder backup'; Where = 'OneDrive (a synced copy, not a backup)'; LastActivity = 'continuous' } }
+
+    if ($found.Count -eq 0) {
+        $status = 'Problem'; $value = 'No backup found'
+        if ($oneDrive) { $status = 'Warn'; $value = 'Only OneDrive sync' }
+        Add-Result 'ransom.backup' $cat 'Backup that ransomware cannot reach' $status $value -Items $items -Detail $detail `
+            -Advice 'Set up a backup with a copy that ransomware cannot reach: an external drive you unplug after each backup (File History or another app), or a cloud backup with versioning it cannot delete. OneDrive syncs encrypted files too; its 30-day restore needs Microsoft 365. After setting it up, restore a few files to prove it works.'
+        return
+    }
+    $status = 'Info'; $advice = 'Every few months, restore a few files to prove the backup works, and check that the copy is unplugged or can''t be deleted from this PC.'
+    if ($stale) {
+        $status = 'Warn'
+        $advice = 'A backup has not run in over 14 days. Plug in the backup drive or check the backup app, then let it finish. ' + $advice
+    }
+    Add-Result 'ransom.backup' $cat 'Backup that ransomware cannot reach' $status `
+        ('Found: {0}' -f (($found | ForEach-Object Backup) -join ', ')) -Items $items -Detail $detail -Advice $advice
+}
+
+function Test-RansomDefender {
+    $cat = $RansomCategory
+    $mp = $null; $pref = $null
+    try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch { Write-Verbose $_.Exception.Message }
+    try { $pref = Get-MpPreference -ErrorAction Stop } catch { Write-Verbose $_.Exception.Message }
+    if (-not $mp -or $mp.AMRunningMode -eq 'Not running' -or -not $pref) {
+        Add-Result 'ransom.cfa' $cat 'Controlled folder access' Skipped 'Defender is not the active antivirus'
+        Add-Result 'ransom.asr' $cat 'Defender ransomware rule' Skipped 'Defender is not the active antivirus'
+        return
+    }
+
+    # Controlled folder access: 0 off, 1 block, 2 audit, 3 block disk changes only, 4 audit disk changes only.
+    $mode = [int]$pref.EnableControlledFolderAccess
+    $custom = @($pref.ControlledFolderAccessProtectedFolders | Where-Object { $_ })
+    $allowed = @($pref.ControlledFolderAccessAllowedApplications | Where-Object { $_ }).Count
+    $sysDrive = $env:SystemDrive; if (-not $sysDrive) { $sysDrive = 'C:' }
+    $skip = '^(Windows|Program Files|Program Files \(x86\)|ProgramData|Users|PerfLogs|Recovery|System Volume Information|\$.*|Intel|AMD|NVIDIA|Drivers|OneDriveTemp|XboxGames|inetpub|ESD|MSOCache|Config\.Msi|Documents and Settings)$'
+    $uncovered = @(Get-ChildItem -LiteralPath "$sysDrive\" -Directory -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch $skip -and -not ($_.Attributes -band [IO.FileAttributes]::System) } |
+            Where-Object { $p = $_.FullName.TrimEnd('\'); -not ($custom | Where-Object { $p -like ($_.TrimEnd('\') + '*') }) } |
+            ForEach-Object FullName)
+    $items = @($custom | ForEach-Object { [pscustomobject]@{ Folder = $_; Protected = 'Yes (added)' } }) +
+        @($uncovered | ForEach-Object { [pscustomobject]@{ Folder = $_; Protected = 'No' } })
+    $detail = 'Stops apps Defender does not trust from changing files in protected folders. Documents, Pictures, Videos, Music, Desktop and Favorites are protected by default. {0} custom folder(s), {1} allowed app(s).' -f $custom.Count, $allowed
+    switch ($mode) {
+        1 {
+            $status = 'OK'; $advice = ''
+            if ($uncovered.Count -gt 0) {
+                $status = 'Info'
+                $advice = 'Folders at the top of {0} marked No are not protected. To protect one, Windows Security > Virus & threat protection > Ransomware protection > Protected folders > Add. Allow any dev tools it then blocks under "Allow an app through Controlled folder access".' -f $sysDrive
+            }
+            Add-Result 'ransom.cfa' $cat 'Controlled folder access' $status 'On (blocking)' -Items $items -Detail $detail -Advice $advice
+        }
+        { $_ -in 2, 4 } {
+            Add-Result 'ransom.cfa' $cat 'Controlled folder access' Warn 'Audit only' -Items $items -Detail $detail `
+                -Advice 'Audit mode only logs. Windows Security > Virus & threat protection > Ransomware protection > Controlled folder access: On.'
+        }
+        3 {
+            Add-Result 'ransom.cfa' $cat 'Controlled folder access' Warn 'Blocks disk changes only' -Items $items -Detail $detail `
+                -Advice 'Folders are not protected in this mode. Windows Security > Virus & threat protection > Ransomware protection > Controlled folder access: On.'
+        }
+        default {
+            Add-Result 'ransom.cfa' $cat 'Controlled folder access' Warn 'Off' -Items $items -Detail $detail `
+                -Advice 'Windows Security > Virus & threat protection > Ransomware protection > Controlled folder access: On. Then allow any trusted app it blocks (it shows a notification).'
+        }
+    }
+
+    # The ASR ransomware rule, which needs cloud-delivered protection to work.
+    $ruleId = 'c1db55ab-c21a-4637-bb3f-a12568109d35'
+    $ids = @($pref.AttackSurfaceReductionRules_Ids | ForEach-Object { ([string]$_).ToLower() })
+    $acts = @($pref.AttackSurfaceReductionRules_Actions)
+    $rule = 'Off'
+    $i = [array]::IndexOf($ids, $ruleId)
+    if ($i -ge 0 -and $i -lt $acts.Count) { $rule = switch ([int]$acts[$i]) { 1 { 'Block' } 2 { 'Audit' } 6 { 'Warn' } default { 'Off' } } }
+    $cloudOff = ($pref.MAPSReporting -eq 0)
+    $detail = 'Use advanced protection against ransomware: blocks unknown programs that look like ransomware, using cloud-delivered protection to judge them.'
+    if ($rule -eq 'Block' -and -not $cloudOff) {
+        Add-Result 'ransom.asr' $cat 'Defender ransomware rule' OK 'Block' -Detail $detail
+    }
+    elseif ($rule -eq 'Block') {
+        Add-Result 'ransom.asr' $cat 'Defender ransomware rule' Problem 'Block, but cloud protection is off' -Detail $detail `
+            -Advice 'The rule cannot judge programs without the cloud. Windows Security > Virus & threat protection > Manage settings > Cloud-delivered protection: On.'
+    }
+    else {
+        Add-Result 'ransom.asr' $cat 'Defender ransomware rule' Warn $rule -Detail $detail `
+            -Advice ('From an admin PowerShell: Add-MpPreference -AttackSurfaceReductionRules_Ids {0} -AttackSurfaceReductionRules_Actions Enabled. It can block your own unsigned programs; undo with the same line and Disabled. Cloud-delivered protection must be on.' -f $ruleId)
+    }
+}
+
+# One line per ransomware-relevant result, reusing rows the other checks already wrote.
+function Test-RansomSummary {
+    $parts = [ordered]@{
+        'ransom.backup'        = 'Backup it cannot reach'
+        'ransom.cfa'           = 'Protected folders'
+        'ransom.asr'           = 'Ransomware rule'
+        'hardening.cloud'      = 'Cloud-delivered protection'
+        'hardening.tamper'     = 'Tamper Protection'
+        'security.realtime'    = 'Real-time protection'
+        'hardening.sac'        = 'Smart App Control'
+        'hardening.dailyadmin' = 'Daily account is not an admin'
+        'hardening.rdp'        = 'Remote Desktop off'
+        'updates.last'         = 'Windows updates current'
+    }
+    $items = @(); $good = 0; $known = 0
+    foreach ($id in $parts.Keys) {
+        $r = $script:Results | Where-Object { $_.id -eq $id } | Select-Object -First 1
+        if (-not $r) { continue }
+        $items += [pscustomobject]@{ Step = $parts[$id]; Status = $r.status; Value = $r.value; Check = $r.check }
+        if ($r.status -in 'Skipped', 'Error') { continue }
+        $known++
+        if ($r.status -in 'OK', 'Info') { $good++ }
+    }
+    $items += [pscustomobject]@{ Step = 'Microsoft account uses a passkey or two-step sign-in'; Status = 'Check by hand'; Value = 'account.microsoft.com > Security'; Check = '' }
+    Add-Result 'ransom.summary' $RansomCategory 'Ransomware readiness' Info ('{0} of {1} checks look good' -f $good, $known) -Items $items `
+        -Detail 'Each line points to a check in this report, so fix it there. The backup matters most: the other steps make an attack less likely, the backup decides whether you lose files.'
+}
+
+function Test-Ransomware {
+    $ctx = Get-ConsoleUserContext
+    Test-RansomDefender
+    Test-RansomBackup $ctx
+    Test-RansomSummary
+}
+
+# ---------------------------------------------------------------------------
 # Vulnerabilities (online, only with -VulnScan). Read-only: it downloads public
 # data from Microsoft (MSRC) and NIST (NVD) and compares it with what is installed.
 # Nothing is sent about this PC except app names and versions in the NVD queries.
@@ -2359,6 +2576,7 @@ Invoke-Check 'Hardening: Defender' { Test-HardeningDefender }
 Invoke-Check 'Hardening: device security' { Test-HardeningDevice }
 Invoke-Check 'Hardening: drive encryption' { Test-HardeningDisk }
 Invoke-Check 'Hardening: exposure' { Test-HardeningExposure }
+Invoke-Check 'Ransomware readiness' { Test-Ransomware }
 if ($Deep) {
     Invoke-Check 'Pending updates' { Test-PendingUpdate }
     Invoke-Check 'System files' { Test-SystemFile }

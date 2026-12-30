@@ -143,4 +143,14 @@ disposition in the next session log and roll-up.
 - **Not covered:** not run on Windows yet. Authenticode-hash matches (some LOLDrivers entries list
   only those) are not computed. Unreadable driver files are counted, not hashed; run as admin to
   hash all of them.
+- **Same PR, 2026-12-30: ransomware readiness.** New `Ransomware readiness` category: `ransom.cfa`
+  (controlled folder access mode, custom folders, top-level system-drive folders it doesn't cover),
+  `ransom.asr` (the c1db55ab ransomware rule; Problem if it blocks while cloud protection is off),
+  `ransom.backup` (Kopia repository.config and log activity, File History config, Backup and Restore
+  event 4, backup apps in the uninstall list; Problem if none, Warn if only OneDrive sync or nothing
+  ran in 14 days, otherwise Info since a copy out of ransomware's reach can't be proven), and
+  `ransom.summary` (Info, reuses existing rows, nothing checked twice). Per-user reads use the console
+  user's profile and HKU hive when an elevated window runs as another account (F1). Lint clean;
+  mock-tested on Linux with blocking, audit and off modes and with and without Kopia. Not run on
+  Windows yet.
 

@@ -248,6 +248,13 @@ checks: it hashes every kernel driver and compares it with the [LOLDrivers](http
 list, and on Intel CPUs compares the microcode revision with
 [Intel's published microcode](https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files).
 
+Ransomware readiness: controlled folder access (and which top-level folders on the system drive it
+leaves out), Defender's ransomware rule and the cloud protection it needs, and whether a backup is
+set up (Kopia, File History, Windows 7 Backup and Restore, common backup apps, with OneDrive sync
+called out as not a backup). A summary row lists the ransomware-relevant results from the rest of
+the report. When an elevated window runs as a separate admin account, the backup checks read the
+signed-in user's profile instead.
+
 ## Terminal setup
 
 `Set-MatrixTerminal.ps1` sets up Windows Terminal and the PowerShell 7 profile for the current
