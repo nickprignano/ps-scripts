@@ -190,6 +190,25 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 
 ---
 
+## L-014. A diagnostic that queries WMI adds load to a PC that is already slow
+
+- **What happened:** On a laptop that was already slow, a quick snapshot using `Get-CimInstance`
+  and `Get-Counter` hung for minutes, and WmiPrvSE was at about half the CPU. The tool meant to find
+  the load became part of it, and its results never came back.
+- **Why:** WMI queries run inside WmiPrvSE, a shared host that other WMI clients (vendor control
+  apps, monitoring tools) may already be keeping busy. Under memory and CPU pressure each query
+  queues behind them. PDH counters (`Get-Counter`) and `Get-Process` don't go through WMI.
+- **Fix:** WinHealth `-Investigate` reads thermal zones through PDH counters, and makes its few
+  WMI queries once at the start and once at the end, never per sample.
+- **Guard:** A comment at the top of `Invoke-Investigation` and on the thermal counters records
+  the rule. No automated test yet (WinHealth has no Pester tests until spec v0.5.0).
+- **Found in:** a live slowdown on a Windows 11 laptop, 2027-01-01.
+- **Seen:** 2027-01-01 (Claude Opus 5.5).
+- **Rule:** When the PC is struggling, look with Task Manager, `Get-Process` and PDH counters
+  first. No WMI in a sampling loop.
+
+---
+
 ## Template
 
 ```markdown

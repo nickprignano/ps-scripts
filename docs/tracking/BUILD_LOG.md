@@ -120,3 +120,16 @@ disposition in the next session log and roll-up.
   laptop under Windows PowerShell 5.1, normal user, no Error rows, reports without BOM.
 - **Not covered:** admin runs, non-English Windows (counter names are English), GPU and network
   load. Spec v0.4.0 trust fixes are still to do.
+
+### 2027-01-01: WinHealth v0.3.3, no WMI in the investigation loop
+
+- **Status:** PR open. Outcome: `-Investigate` no longer queries WMI on every sample (L-014).
+- **What changed:** The thermal zones are read from the `Thermal Zone Information` PDH counters
+  in the same `Get-Counter` call as the other counters, instead of
+  `Win32_PerfFormattedData_Counters_ThermalZoneInformation` through CIM. The remaining WMI queries
+  (total RAM, battery, per-process I/O totals) run once at the start or the end.
+  Memory pressure no longer fires on hard page faults alone: right after sign-in it reported
+  "memory is full" with 20 GB free. Hard faults now count only when free memory is also low.
+- **Checks:** `./build.ps1` (lint and tests), plus a 1-minute `-Investigate` run on a real laptop
+  under Windows PowerShell 5.1, with the temperature, passive limit and throttle values still filled in.
+
