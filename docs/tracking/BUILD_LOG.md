@@ -121,9 +121,22 @@ disposition in the next session log and roll-up.
 - **Not covered:** admin runs, non-English Windows (counter names are English), GPU and network
   load. Spec v0.4.0 trust fixes are still to do.
 
-### 2026-12-29: WinHealth v0.3.3, driver and firmware checks
+### 2027-01-01: WinHealth v0.3.3, no WMI in the investigation loop
 
-- **Status:** PR open. Outcome: WinHealth flags known vulnerable or malicious kernel drivers and
+- **Status:** PR open. Outcome: `-Investigate` no longer queries WMI on every sample (L-014).
+- **What changed:** The thermal zones are read from the `Thermal Zone Information` PDH counters
+  in the same `Get-Counter` call as the other counters, instead of
+  `Win32_PerfFormattedData_Counters_ThermalZoneInformation` through CIM. The remaining WMI queries
+  (total RAM, battery, per-process I/O totals) run once at the start or the end.
+  Memory pressure no longer fires on hard page faults alone: right after sign-in it reported
+  "memory is full" with 20 GB free. Hard faults now count only when free memory is also low.
+- **Checks:** `./build.ps1` (lint and tests), plus a 1-minute `-Investigate` run on a real laptop
+  under Windows PowerShell 5.1, with the temperature, passive limit and throttle values still filled in.
+
+### 2027-01-01: WinHealth v0.3.4, driver, firmware and ransomware checks
+
+- **Status:** PR open (work from 2026-12-29 and 12-30; renumbered from 0.3.3, which the
+  investigation fix took first). Outcome: WinHealth flags known vulnerable or malicious kernel drivers and
   shows whether the BIOS and CPU microcode look out of date.
 - **What changed:** `drivers.knownbad` (offline, every run): registered kernel drivers plus unregistered
   `.sys` files in System32\drivers, matched by file name against a built-in list of 23 abused drivers

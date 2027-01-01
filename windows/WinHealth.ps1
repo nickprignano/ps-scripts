@@ -108,7 +108,7 @@ param(
     [ValidateRange(2, 60)][int]$IntervalSeconds = 5
 )
 
-$ScriptVersion = '0.3.3'
+$ScriptVersion = '0.3.4'
 $script:Results = New-Object System.Collections.Generic.List[object]
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -2171,15 +2171,29 @@ function Get-InvStat([object[]]$Samples, [string]$Name) {
     return [pscustomobject]@{ Avg = $m.Average; Min = $m.Minimum; Max = $m.Maximum; P95 = $p95; Count = $v.Count }
 }
 
-function Get-InvThermal {
-    # ACPI thermal zones. Temperature is in kelvin. Many laptops report one coarse zone, or a fixed value.
-    $zones = @(Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue)
-    if ($zones.Count -eq 0) { return $null }
-    $temps = @($zones | Where-Object { $_.Temperature -gt 200 } | ForEach-Object { [double]$_.Temperature - 273.15 })
+# ACPI thermal zones, read through performance counters (PDH), not WMI: investigation mode makes
+# no WMI queries while it samples, because on a struggling PC WmiPrvSE is often part of the load.
+# Temperature is in kelvin. Many laptops report one coarse zone.
+$InvThermalCounters = @(
+    '\Thermal Zone Information(*)\Temperature'
+    '\Thermal Zone Information(*)\% Passive Limit'
+    '\Thermal Zone Information(*)\Throttle Reasons'
+)
+
+function ConvertFrom-InvThermalSample([object[]]$CounterSamples) {
+    $temps = @(); $limits = @(); $throttle = $false
+    foreach ($s in $CounterSamples) {
+        $path = [string]$s.Path
+        if ($path -notmatch 'thermal zone information') { continue }
+        if ($path -match '\\temperature$' -and $s.CookedValue -gt 200) { $temps += ([double]$s.CookedValue - 273.15) }
+        elseif ($path -match '% passive limit$') { $limits += [double]$s.CookedValue }
+        elseif ($path -match 'throttle reasons$' -and $s.CookedValue -ne 0) { $throttle = $true }
+    }
+    if ($temps.Count -eq 0 -and $limits.Count -eq 0) { return $null }
     return [pscustomobject]@{
         TempC        = $(if ($temps.Count) { [math]::Round(($temps | Measure-Object -Maximum).Maximum) } else { $null })
-        PassiveLimit = [double](($zones | Measure-Object PercentPassiveLimit -Minimum).Minimum)
-        Throttling   = [bool](@($zones | Where-Object { $_.ThrottleReasons -ne 0 }).Count)
+        PassiveLimit = $(if ($limits.Count) { ($limits | Measure-Object -Minimum).Minimum } else { $null })
+        Throttling   = $throttle
     }
 }
 
@@ -2194,6 +2208,7 @@ function Get-InvIoSnapshot {
 function Invoke-Investigation {
     $cat = $InvestigateCategory
     $cores = [Environment]::ProcessorCount
+    # The only WMI queries in this mode run once here and once at the end, never per sample.
     $ramMB = [double](Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB
     $count = [math]::Max(2, [math]::Floor($Minutes * 60 / $IntervalSeconds))
 
@@ -2212,8 +2227,9 @@ function Invoke-Investigation {
         $tick = Get-Date
         $row = [ordered]@{ Time = $tick.ToString('HH:mm:ss') }
         foreach ($k in $InvCounters.Keys) { $row[$k] = $null }
+        $cs = $null
         try {
-            $cs = Get-Counter -Counter @($InvCounters.Values) -ErrorAction SilentlyContinue -ErrorVariable cerr
+            $cs = Get-Counter -Counter (@($InvCounters.Values) + $InvThermalCounters) -ErrorAction SilentlyContinue -ErrorVariable cerr
             foreach ($s in @($cs.CounterSamples)) {
                 $path = ($s.Path -replace '^\\\\[^\\]+', '').ToLower()
                 if ($lookup.ContainsKey($path)) { $row[$lookup[$path]] = [math]::Round($s.CookedValue, 6) }
@@ -2222,7 +2238,7 @@ function Invoke-Investigation {
         }
         catch { if (-not $counterError) { $counterError = $_.Exception.Message } }
 
-        $th = Get-InvThermal
+        $th = $(if ($cs) { ConvertFrom-InvThermalSample @($cs.CounterSamples) } else { $null })
         $row.TempC = $(if ($th) { $th.TempC } else { $null })
         $row.PassiveLimit = $(if ($th) { $th.PassiveLimit } else { $null })
         $row.Throttling = $(if ($th) { $th.Throttling } else { $null })
@@ -2341,7 +2357,7 @@ function Invoke-Investigation {
             $status = 'Warn'
             $advice = 'Running this hot usually means the CPU is about to throttle. Clean the vents and use a hard surface or stand. (This reading comes from an ACPI thermal zone, which on some laptops is coarse; HWiNFO shows the real core temperatures.)'
         }
-        Add-Result 'invest.thermal' $cat 'Temperature' $status $val -Detail 'From the ACPI thermal zone that Windows exposes; not every laptop reports a real sensor here.' -Advice $advice
+        Add-Result 'invest.thermal' $cat 'Temperature' $status $val -Detail 'From the ACPI thermal zone counters that Windows exposes; not every laptop reports a real sensor here.' -Advice $advice
     }
 
     # ---- Memory pressure ----
@@ -2350,10 +2366,12 @@ function Invoke-Investigation {
     $hard = Get-InvStat $all 'HardFaults'
     $status = 'OK'; $advice = ''
     $minFreePct = 100 * $avail.Min / $ramMB
-    if ($commit.Max -ge 90 -or $minFreePct -lt 5 -or $hard.Avg -ge 1000) {
+    # Hard faults alone aren't memory pressure: apps loading files (right after sign-in, for one)
+    # fault pages in with plenty of memory free. Count them only when free memory is also low.
+    if ($commit.Max -ge 90 -or $minFreePct -lt 5 -or ($hard.Avg -ge 1000 -and $minFreePct -lt 15)) {
         $status = 'Problem'; Add-Suspect 3 'Memory is full, so Windows is swapping to disk' ('Free memory fell to {0:N1} GB and Windows read {1:N0} pages a second from disk on average.' -f ($avail.Min / 1024), $hard.Avg)
     }
-    elseif ($minFreePct -lt 10 -or $hard.Avg -ge 300 -or $commit.Max -ge 80) {
+    elseif ($minFreePct -lt 10 -or ($hard.Avg -ge 300 -and $minFreePct -lt 20) -or $commit.Max -ge 80) {
         $status = 'Warn'; Add-Suspect 2 'Memory is tight' ('Free memory fell to {0:N1} GB; hard page faults averaged {1:N0} a second.' -f ($avail.Min / 1024), $hard.Avg)
     }
     if ($status -ne 'OK') { $advice = 'Close the biggest apps below that you aren''t using. If this is normal for your work, more RAM is the real fix.' }
