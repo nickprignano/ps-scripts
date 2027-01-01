@@ -156,6 +156,57 @@ Describe 'Azure target' {
         @($script:params.parameters.githubRepos.value) | Should -Be @('repo-audit')
         $script:params.parameters.runnerLabels.value | Should -Be 'self-hosted,linux,x64,gpu'
         $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'githubPat'
+        $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'runnerImage'
+        $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'maxExecutions'
+        $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'replicaTimeoutSeconds'
+        $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'noDefaultLabels'
+        $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'tags'
+    }
+    It 'forwards tags to resource group and Key Vault creation when specified' {
+        $script:calls = [System.Collections.Generic.List[object]]::new()
+        Mock Invoke-Az {
+            $script:calls.Add([pscustomobject]@{ Args = $ArgumentList -join ' '; Input = $InputText })
+            if ($ArgumentList -contains 'show' -and $ArgumentList -contains 'keyvault') {
+                return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'not found' }
+            }
+            $out = if ($ArgumentList -contains 'list') { '' } else { 'id' }
+            [pscustomobject]@{ ExitCode = 0; StdOut = $out; StdErr = '' }
+        }
+        $null = Publish-AzurePatSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -Token 'SECRET-PAT' -Tag @{ standing = 'true'; env = 'ops' }
+        @($script:calls | Where-Object { $_.Args -like 'group create *--tags env=ops standing=true*' }).Count | Should -Be 1
+        @($script:calls | Where-Object { $_.Args -like 'keyvault create *--tags env=ops standing=true*' }).Count | Should -Be 1
+    }
+    It 'omits --tags on resource group and Key Vault creation when not specified' {
+        $script:calls = [System.Collections.Generic.List[object]]::new()
+        Mock Invoke-Az {
+            $script:calls.Add([pscustomobject]@{ Args = $ArgumentList -join ' '; Input = $InputText })
+            if ($ArgumentList -contains 'show' -and $ArgumentList -contains 'keyvault') {
+                return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'not found' }
+            }
+            $out = if ($ArgumentList -contains 'list') { '' } else { 'id' }
+            [pscustomobject]@{ ExitCode = 0; StdOut = $out; StdErr = '' }
+        }
+        $null = Publish-AzurePatSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -Token 'SECRET-PAT'
+        @($script:calls | Where-Object { $_.Args -match '--tags' }).Count | Should -Be 0
+    }
+    It 'passes optional image, scaling, timeout, noDefaultLabels, and merged tags to the template' {
+        $script:params = $null
+        Mock Invoke-Az {
+            $file = ($ArgumentList | Where-Object { $_ -like '@*' }).Substring(1)
+            $script:params = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Publish-AzureRunnerJob -ResourceGroup 'rg' -Template 'main.bicep' -Owner 'o' -Repos @('repo-audit') `
+            -SecretUri 'https://kv/s' -Vault 'kv' -Prefix 'gh-runner' -Label 'aca' `
+            -RunnerImage 'ghcr.io/nickprignano/github-private-runner:latest' -MaxExecutions 4 -ReplicaTimeoutSeconds 7200 `
+            -NoDefaultLabels -Tag @{ standing = 'true' }
+        $script:params.parameters.runnerImage.value | Should -Be 'ghcr.io/nickprignano/github-private-runner:latest'
+        $script:params.parameters.maxExecutions.value | Should -Be 4
+        $script:params.parameters.replicaTimeoutSeconds.value | Should -Be 7200
+        $script:params.parameters.noDefaultLabels.value | Should -BeTrue
+        $script:params.parameters.tags.value.purpose | Should -Be 'avd-ops-private-runner'
+        $script:params.parameters.tags.value.'managed-by' | Should -Be 'bicep'
+        $script:params.parameters.tags.value.standing | Should -Be 'true'
     }
 }
 

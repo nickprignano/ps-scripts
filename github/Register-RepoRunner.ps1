@@ -34,9 +34,10 @@
     -TokenSource GhCli uses your GitHub CLI login instead (`gh auth token`, read into memory only).
     That token covers every repository you can reach and doesn't expire, so prefer a fine-grained
     PAT once you have one.
-    The PAT needs, on the repositories it covers: Administration (read and write), Contents (read)
-    and Metadata (read). Runner registration tokens are passed to config.sh through its
-    ACTIONS_RUNNER_INPUT_TOKEN variable, never on a command line.
+    The PAT needs, on the repositories it covers: Actions (read, required by the Azure KEDA
+    scaler), Administration (read and write), Contents (read) and Metadata (read). Runner
+    registration tokens are passed to config.sh through its ACTIONS_RUNNER_INPUT_TOKEN variable,
+    never on a command line.
 
 .PARAMETER Owner
     GitHub user or organization that owns the repositories.
@@ -71,6 +72,17 @@
     Azure: path to avd-ops templates/github-private-runner/main.bicep.
 .PARAMETER NamePrefix
     Azure: name prefix for the template's resources. Default gh-runner.
+.PARAMETER RunnerImage
+    Azure: container image for the runner job. Uses the template default when omitted.
+.PARAMETER MaxExecutions
+    Azure: maximum concurrent executions per job (1-10). Uses the template default when omitted.
+.PARAMETER ReplicaTimeoutSeconds
+    Azure: per-execution timeout in seconds (300-7200). Uses the template default when omitted.
+.PARAMETER NoDefaultLabels
+    Azure: tell the template to match only explicit -Label values (noDefaultLabels=true).
+.PARAMETER Tag
+    Azure: resource tags (e.g. @{ standing = 'true' }) applied to the resource group, Key Vault,
+    and template resources.
 .PARAMETER OutDir
     Where the report and run record go. Default ~/Documents/Register-RepoRunner (or ~/Register-RepoRunner).
 .PARAMETER NoOpen
@@ -107,6 +119,11 @@ param(
     [string] $PatSecretName = 'github-runner-pat',
     [string] $TemplatePath,
     [string] $NamePrefix = 'gh-runner',
+    [string] $RunnerImage,
+    [ValidateRange(1, 10)][int] $MaxExecutions,
+    [ValidateRange(300, 7200)][int] $ReplicaTimeoutSeconds,
+    [switch] $NoDefaultLabels,
+    [hashtable] $Tag,
     [string] $OutDir,
     [switch] $NoOpen,
     [string] $KitPath
@@ -408,13 +425,22 @@ function Publish-AzurePatSecret {
     # on stdin (--file /dev/stdin), never on its command line. Returns the secret URI.
     param([Parameter(Mandatory)][string] $ResourceGroup, [Parameter(Mandatory)][string] $Location,
         [Parameter(Mandatory)][string] $Vault, [Parameter(Mandatory)][string] $SecretName,
-        [Parameter(Mandatory)][string] $Token)
-    $null = Invoke-Az -ArgumentList 'group', 'create', '-n', $ResourceGroup, '-l', $Location, '-o', 'none'
+        [Parameter(Mandatory)][string] $Token, [hashtable] $Tag)
+    $rgArgs = @('group', 'create', '-n', $ResourceGroup, '-l', $Location, '-o', 'none')
+    $tagArgs = @()
+    if ($Tag -and $Tag.Count -gt 0) {
+        $tagPairs = @(foreach ($k in ($Tag.Keys | Sort-Object)) { "$k=$($Tag[$k])" })
+        $tagArgs = @('--tags') + $tagPairs
+        $rgArgs += $tagArgs
+    }
+    $null = Invoke-Az -ArgumentList $rgArgs
     $show = Invoke-Az -ArgumentList 'keyvault', 'show', '-n', $Vault, '-g', $ResourceGroup, '--query', 'id', '-o', 'tsv' -AllowFailure
     $vaultId = $show.StdOut.Trim()
     if ($show.ExitCode -ne 0 -or -not $vaultId) {
-        $vaultId = (Invoke-Az -ArgumentList 'keyvault', 'create', '-n', $Vault, '-g', $ResourceGroup, '-l', $Location,
-            '--enable-rbac-authorization', 'true', '--query', 'id', '-o', 'tsv').StdOut.Trim()
+        $kvArgs = @('keyvault', 'create', '-n', $Vault, '-g', $ResourceGroup, '-l', $Location,
+            '--enable-rbac-authorization', 'true', '--query', 'id', '-o', 'tsv')
+        if ($tagArgs.Count -gt 0) { $kvArgs += $tagArgs }
+        $vaultId = (Invoke-Az -ArgumentList $kvArgs).StdOut.Trim()
     }
     $existing = Invoke-Az -ArgumentList 'keyvault', 'secret', 'list', '--vault-name', $Vault, '--query', "[?name=='$SecretName'].id", '-o', 'tsv' -AllowFailure
     if ($existing.ExitCode -eq 0 -and $existing.StdOut.Trim()) {
@@ -439,7 +465,9 @@ function Publish-AzureRunnerJob {
     param([Parameter(Mandatory)][string] $ResourceGroup, [Parameter(Mandatory)][string] $Template,
         [Parameter(Mandatory)][string] $Owner, [Parameter(Mandatory)][string[]] $Repos,
         [Parameter(Mandatory)][string] $SecretUri, [Parameter(Mandatory)][string] $Vault,
-        [Parameter(Mandatory)][string] $Prefix, [string[]] $Label)
+        [Parameter(Mandatory)][string] $Prefix, [string[]] $Label,
+        [string] $RunnerImage, [int] $MaxExecutions, [int] $ReplicaTimeoutSeconds,
+        [switch] $NoDefaultLabels, [hashtable] $Tag)
     $labels = @('self-hosted', 'linux', 'x64') + @(Get-RunnerExtraLabel -Label $Label)
     $params = [ordered]@{
         '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
@@ -453,6 +481,28 @@ function Publish-AzureRunnerJob {
             namePrefix                 = @{ value = $Prefix }
             runnerLabels               = @{ value = ($labels -join ',') }
         }
+    }
+    if ($RunnerImage) {
+        $params.parameters['runnerImage'] = @{ value = $RunnerImage }
+    }
+    if ($MaxExecutions -gt 0) {
+        $params.parameters['maxExecutions'] = @{ value = $MaxExecutions }
+    }
+    if ($ReplicaTimeoutSeconds -gt 0) {
+        $params.parameters['replicaTimeoutSeconds'] = @{ value = $ReplicaTimeoutSeconds }
+    }
+    if ($NoDefaultLabels) {
+        $params.parameters['noDefaultLabels'] = @{ value = $true }
+    }
+    if ($Tag -and $Tag.Count -gt 0) {
+        $mergedTags = [ordered]@{
+            purpose      = 'avd-ops-private-runner'
+            'managed-by' = 'bicep'
+        }
+        foreach ($k in ($Tag.Keys | Sort-Object)) {
+            $mergedTags[$k] = [string]$Tag[$k]
+        }
+        $params.parameters['tags'] = @{ value = $mergedTags }
     }
     $file = Join-Path ([IO.Path]::GetTempPath()) ('runner-params-{0}.json' -f [guid]::NewGuid().ToString('N'))
     Write-KitUtf8File -Path $file -Value ($params | ConvertTo-Json -Depth 6) -WhatIf:$false
@@ -585,9 +635,11 @@ try {
             Write-Host 'Container Apps jobs cost nothing while idle and bill per second while a job runs (Consumption plan; monthly free grant applies). Log Analytics bills per GB ingested.'
             $null = Invoke-KitFix -Id 'azure.deploy' -Description ("Deploy Container Apps runner jobs in {0} for: {1}" -f $ResourceGroup, ($wanted -join ', ')) `
                 -Record $record -WhatIf:$whatIf -Fix {
-                $uri = Publish-AzurePatSecret -ResourceGroup $ResourceGroup -Location $Location -Vault $KeyVaultName -SecretName $PatSecretName -Token $token
+                $uri = Publish-AzurePatSecret -ResourceGroup $ResourceGroup -Location $Location -Vault $KeyVaultName -SecretName $PatSecretName -Token $token -Tag $Tag
                 Publish-AzureRunnerJob -ResourceGroup $ResourceGroup -Template $TemplatePath -Owner $Owner -Repos $wanted `
-                    -SecretUri $uri -Vault $KeyVaultName -Prefix $NamePrefix -Label $Label
+                    -SecretUri $uri -Vault $KeyVaultName -Prefix $NamePrefix -Label $Label `
+                    -RunnerImage $RunnerImage -MaxExecutions $MaxExecutions -ReplicaTimeoutSeconds $ReplicaTimeoutSeconds `
+                    -NoDefaultLabels:$NoDefaultLabels -Tag $Tag
             }
         }
         foreach ($d in $toRemove) {
