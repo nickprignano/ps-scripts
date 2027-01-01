@@ -133,3 +133,17 @@ disposition in the next session log and roll-up.
 - **Checks:** `./build.ps1` (lint and tests), plus a 1-minute `-Investigate` run on a real laptop
   under Windows PowerShell 5.1, with the temperature, passive limit and throttle values still filled in.
 
+### 2027-01-01: Azure runner template params, tags, and public runner image
+
+- **Status:** PR open (`feat/azure-runner-params-and-tags`).
+- **What changed:** Updated `github/Register-RepoRunner.ps1` (and `github/tests/Register-RepoRunner.Tests.ps1`)
+  to document required `Actions (read)` PAT permission for the Azure KEDA scaler and accept optional
+  `-RunnerImage`, `-MaxExecutions`, `-ReplicaTimeoutSeconds`, `-NoDefaultLabels`, and `-Tag`
+  (forwarding tags to resource group, Key Vault, and Bicep template resources). Added
+  `github/runner-image/Dockerfile` and `.github/workflows/runner-image.yml` to build, smoke-test,
+  advisory-scan (Trivy), and publish a generic public open-source runner image to GHCR.
+- **Checks:** `./build.ps1 -Task Lint` clean (6/6 repo targets, 2/2 changed `.ps1` files); Pester
+  6.0.0 passed 33/33 on `github/tests/Register-RepoRunner.Tests.ps1` (local Pester 6.2.0 in OneDrive
+  is missing `Pester.ScriptScope.ps1`, so full Pester 6.2.0 runs in CI); `runner-image.yml` YAML parsed
+  cleanly and builds/smoke-tests in CI.
+
