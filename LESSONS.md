@@ -18,7 +18,7 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 
 | ID | Mistake | Times | Guard |
 | --- | --- | --- | --- |
-| [L-001](#l-001-powershell-unrolls-arrays) | PowerShell unrolls arrays | 8 | `KitReturnCommaArray`; `Get-KitCheckResult` emits items |
+| [L-001](#l-001-powershell-unrolls-arrays) | PowerShell unrolls arrays | 9 | `KitReturnCommaArray`; `Get-KitCheckResult` emits items |
 | [L-002](#l-002-line-endings-change-hashes-and-builds) | CRLF vs LF breaks hashes and builds | 5 | `.gitattributes` |
 | [L-003](#l-003-gh-pr---body-mangles-markdown-in-powershell) | `gh pr --body` mangles Markdown | 4 | `KitGhInlineBody`; `New-KitPullRequest` |
 | [L-004](#l-004-the-wrong-powershell-runs-the-tests) | The wrong PowerShell runs the tests | 4 | `build.ps1`; `KitRequiresVersion`; 5.1 compatibility profile |
@@ -30,6 +30,9 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 | [L-010](#l-010-convertfrom-json-turns-dates-into-datetime) | `ConvertFrom-Json` turns dates into DateTime | 2 | Test reads raw JSON text |
 | [L-011](#l-011--whatif-doesnt-reach-module-functions) | `-WhatIf` doesn't reach module functions | 1 | Template passes `-WhatIf` explicitly; template test |
 | [L-012](#l-012-psscriptroot-is-empty-in-param-defaults-in-51) | `$PSScriptRoot` is empty in param defaults in 5.1 | 1 | Template tests run under 5.1 in CI |
+| [L-013](#l-013-get-winevent-says-no-events-when-it-means-access-denied) | `Get-WinEvent` says "no events" when it means "access denied" | 1 | WinPulse reads `-ListLog` first; none yet in WinHealth |
+| [L-014](#l-014-a-diagnostic-that-queries-wmi-adds-load-to-a-pc-that-is-already-slow) | A diagnostic that queries WMI adds load to a slow PC | 1 | Comment in `Invoke-Investigation`; no test yet |
+| [L-015](#l-015-import-powershelldatafile-doesnt-throw-on-a-bad-file) | `Import-PowerShellDataFile` doesn't throw on a bad file | 1 | WinPulse test loads a broken signature |
 
 ---
 
@@ -51,6 +54,9 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
   Fixed in `New-KitBwSecret` by assigning first; its Pester test runs under 5.1 in CI.
   Again 2026-12-28 in `build.ps1`: `$targets = if ($Path) { @($Path) }` unrolled one path to a
   string, so `.Count` failed under StrictMode. Fixed by wrapping the whole `if` in `@()`.
+  Again 2026-12-30 in the WinPulse engine: `$apps = if ($p) { ... } else { @($null) }` became
+  `$null`, so `foreach` ran zero times and no signature without a wildcard ever alerted. Caught by
+  the WinPulse Pester simulations (`windows/tests/WinPulse.Tests.ps1`), which assert an alert fires.
 - **Rule:** Emit items; never `return , $array` without a suppression and a reason.
 
 ## L-002. Line endings change hashes and builds
@@ -206,6 +212,21 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 - **Seen:** 2027-01-01 (Claude Opus 5.5).
 - **Rule:** When the PC is struggling, look with Task Manager, `Get-Process` and PDH counters
   first. No WMI in a sampling loop.
+
+---
+
+## L-015. `Import-PowerShellDataFile` doesn't throw on a bad file
+
+- **What happened:** A broken signature file in WinPulse crashed the loader with "Cannot bind
+  argument to parameter 'Signature' because it is null" instead of being skipped with a reason.
+- **Why:** On a file that doesn't parse, `Import-PowerShellDataFile` writes a non-terminating error
+  and returns `$null`, so `try`/`catch` alone never sees it.
+- **Fix:** Call it with `-ErrorAction Stop` and also treat a `$null` result as a failure.
+- **Guard:** `windows/tests/WinPulse.Tests.ps1` loads a deliberately broken `.psd1` and expects one
+  reported problem.
+- **Found in:** WinPulse v0.1.0 tests, 2026-12-30.
+- **Seen:** 2026-12-30 (Claude Opus 5.5).
+- **Rule:** Any loader for data files checks for `$null`, not only exceptions.
 
 ---
 

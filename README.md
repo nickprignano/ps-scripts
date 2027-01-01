@@ -10,6 +10,14 @@ New scripts start from the [script kit](kit/README.md): a shared module, two tem
 analyzer rules that turn past mistakes into build failures. Read [CONVENTIONS.md](CONVENTIONS.md)
 and [LESSONS.md](LESSONS.md) first, and run `./build.ps1` (PowerShell 7) before committing.
 
+## WinPulse
+
+[`windows/WinPulse`](windows/WinPulse/README.md) is a small background watcher for a Windows 11
+laptop. It matches CPU heat and speed, memory and event-log readings against signatures of known
+problems (a CPU slowing from heat, firmware speed limits, a leaking Start menu or app) and shows a
+notification with the cause and the fix. Signatures are data files, so new ones need no code. It
+never changes anything; [WinHealth](windows/WinHealth.ps1) `-Investigate` is the deep look when it alerts.
+
 ## GitHub runners
 
 [`github/Register-RepoRunner.ps1`](github/Register-RepoRunner.ps1) gives each private repository

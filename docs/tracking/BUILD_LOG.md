@@ -121,6 +121,22 @@ disposition in the next session log and roll-up.
 - **Not covered:** admin runs, non-English Windows (counter names are English), GPU and network
   load. Spec v0.4.0 trust fixes are still to do.
 
+### 2026-12-30: WinPulse v0.1.0, background health watcher
+
+- **Status:** PR open. Outcome: new `windows/WinPulse/` that watches the laptop and alerts on known
+  problems, with WinHealth as the follow-up checkup.
+- **What changed:** `WinPulse.ps1` (sampler, notifications, `-Once`, `-Status`, `-TestAlert`,
+  `-Install`, `-Uninstall`), `WinPulse.psm1` (OS-free engine: signature loader and validator,
+  typed-list history, threshold / rising / event-count conditions, For, Cooldown, sleep-gap reset),
+  five signatures as `.psd1` data, README. Counters are opened once and read with `NextValue()`
+  rather than `Get-Counter` each sample. Runs unelevated as the signed-in user so toasts reach the
+  desktop; `-Install` refuses an elevated window. `build.ps1` now lints `windows/WinPulse` and runs
+  its tests. L-001 found again, L-015 added, L-013 added to the index table.
+- **Checks:** `./build.ps1` on PowerShell 7.5.4 (Linux): lint clean on 8 files, Pester 6.2.0 122
+  passed (30 new, simulated samples for every signature). Not yet run on Windows.
+- **Not covered:** the Windows sampler, toasts and the scheduled task (need a real run); non-English
+  Windows; learned baselines (next).
+
 ### 2027-01-01: WinHealth v0.3.3, no WMI in the investigation loop
 
 - **Status:** PR open. Outcome: `-Investigate` no longer queries WMI on every sample (L-014).
