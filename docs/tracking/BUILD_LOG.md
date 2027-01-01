@@ -131,8 +131,21 @@ disposition in the next session log and roll-up.
   five signatures as `.psd1` data, README. Counters are opened once and read with `NextValue()`
   rather than `Get-Counter` each sample. Runs unelevated as the signed-in user so toasts reach the
   desktop; `-Install` refuses an elevated window. `build.ps1` now lints `windows/WinPulse` and runs
-  its tests. L-001 found again, L-014 added, L-013 added to the index table.
+  its tests. L-001 found again, L-015 added, L-013 added to the index table.
 - **Checks:** `./build.ps1` on PowerShell 7.5.4 (Linux): lint clean on 8 files, Pester 6.2.0 122
   passed (30 new, simulated samples for every signature). Not yet run on Windows.
 - **Not covered:** the Windows sampler, toasts and the scheduled task (need a real run); non-English
   Windows; learned baselines (next).
+
+### 2027-01-01: WinHealth v0.3.3, no WMI in the investigation loop
+
+- **Status:** PR open. Outcome: `-Investigate` no longer queries WMI on every sample (L-014).
+- **What changed:** The thermal zones are read from the `Thermal Zone Information` PDH counters
+  in the same `Get-Counter` call as the other counters, instead of
+  `Win32_PerfFormattedData_Counters_ThermalZoneInformation` through CIM. The remaining WMI queries
+  (total RAM, battery, per-process I/O totals) run once at the start or the end.
+  Memory pressure no longer fires on hard page faults alone: right after sign-in it reported
+  "memory is full" with 20 GB free. Hard faults now count only when free memory is also low.
+- **Checks:** `./build.ps1` (lint and tests), plus a 1-minute `-Investigate` run on a real laptop
+  under Windows PowerShell 5.1, with the temperature, passive limit and throttle values still filled in.
+

@@ -14,5 +14,5 @@
     For        = '0s'
     Cooldown   = '12h'
     Message    = 'Windows logged {v1} "processor speed limited by system firmware" events in the last 6 hours.'
-    Fix        = 'Use the original charger (not USB-C or a lower wattage one), and set MSI Center to a performance mode. Then run WinHealth.ps1 -Investigate to see the speed under load.'
+    Fix        = 'Use the original charger (not USB-C or a lower wattage one), and set the laptop maker''s control app (such as MSI Center or Lenovo Vantage) to a performance mode. Then run WinHealth.ps1 -Investigate to see the speed under load.'
 }

@@ -10,5 +10,5 @@
     For        = '2m'
     Cooldown   = '1h'
     Message    = 'The CPU has been at {v1} C for {for}.'
-    Fix        = 'Turn on Cooler Boost now, or close whatever is working the CPU hardest. Check the vents are not blocked.'
+    Fix        = 'Turn on full fan speed now (Cooler Boost on MSI laptops), or close whatever is working the CPU hardest. Check the vents are not blocked.'
 }

@@ -15,5 +15,5 @@
     For        = '5m'
     Cooldown   = '2h'
     Message    = 'For {for} the CPU has been at {v1} C and only {v2}% of its rated speed while busy.'
-    Fix        = 'Turn on Cooler Boost or a performance mode in MSI Center, keep the vents clear and the laptop on a hard surface. If it keeps happening, dust in the fans is the usual cause.'
+    Fix        = 'Turn on a performance or full-fan mode in the laptop maker''s control app (such as MSI Center or Lenovo Vantage), keep the vents clear and the laptop on a hard surface. If it keeps happening, dust in the fans is the usual cause.'
 }

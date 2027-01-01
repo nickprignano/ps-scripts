@@ -31,7 +31,8 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 | [L-011](#l-011--whatif-doesnt-reach-module-functions) | `-WhatIf` doesn't reach module functions | 1 | Template passes `-WhatIf` explicitly; template test |
 | [L-012](#l-012-psscriptroot-is-empty-in-param-defaults-in-51) | `$PSScriptRoot` is empty in param defaults in 5.1 | 1 | Template tests run under 5.1 in CI |
 | [L-013](#l-013-get-winevent-says-no-events-when-it-means-access-denied) | `Get-WinEvent` says "no events" when it means "access denied" | 1 | WinPulse reads `-ListLog` first; none yet in WinHealth |
-| [L-014](#l-014-import-powershelldatafile-doesnt-throw-on-a-bad-file) | `Import-PowerShellDataFile` doesn't throw on a bad file | 1 | WinPulse test loads a broken signature |
+| [L-014](#l-014-a-diagnostic-that-queries-wmi-adds-load-to-a-pc-that-is-already-slow) | A diagnostic that queries WMI adds load to a slow PC | 1 | Comment in `Invoke-Investigation`; no test yet |
+| [L-015](#l-015-import-powershelldatafile-doesnt-throw-on-a-bad-file) | `Import-PowerShellDataFile` doesn't throw on a bad file | 1 | WinPulse test loads a broken signature |
 
 ---
 
@@ -193,7 +194,28 @@ Sources for the first entries: the 2026-12-18 audit of `nickprignano` and `avd-o
 - **Seen:** 2026-12-28 (Claude Opus 5.5).
 - **Rule:** Before trusting "no events", prove the log is readable.
 
-## L-014. `Import-PowerShellDataFile` doesn't throw on a bad file
+---
+
+## L-014. A diagnostic that queries WMI adds load to a PC that is already slow
+
+- **What happened:** On a laptop that was already slow, a quick snapshot using `Get-CimInstance`
+  and `Get-Counter` hung for minutes, and WmiPrvSE was at about half the CPU. The tool meant to find
+  the load became part of it, and its results never came back.
+- **Why:** WMI queries run inside WmiPrvSE, a shared host that other WMI clients (vendor control
+  apps, monitoring tools) may already be keeping busy. Under memory and CPU pressure each query
+  queues behind them. PDH counters (`Get-Counter`) and `Get-Process` don't go through WMI.
+- **Fix:** WinHealth `-Investigate` reads thermal zones through PDH counters, and makes its few
+  WMI queries once at the start and once at the end, never per sample.
+- **Guard:** A comment at the top of `Invoke-Investigation` and on the thermal counters records
+  the rule. No automated test yet (WinHealth has no Pester tests until spec v0.5.0).
+- **Found in:** a live slowdown on a Windows 11 laptop, 2027-01-01.
+- **Seen:** 2027-01-01 (Claude Opus 5.5).
+- **Rule:** When the PC is struggling, look with Task Manager, `Get-Process` and PDH counters
+  first. No WMI in a sampling loop.
+
+---
+
+## L-015. `Import-PowerShellDataFile` doesn't throw on a bad file
 
 - **What happened:** A broken signature file in WinPulse crashed the loader with "Cannot bind
   argument to parameter 'Signature' because it is null" instead of being skipped with a reason.

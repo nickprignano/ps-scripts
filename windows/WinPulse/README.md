@@ -71,7 +71,7 @@ alerts, then waits `Cooldown` before alerting again.
     For        = '5m'
     Cooldown   = '2h'
     Message    = 'For {for} the CPU has been at {v1} C and only {v2}% of its rated speed.'
-    Fix        = 'Turn on Cooler Boost or a performance mode in MSI Center.'
+    Fix        = 'Turn on a performance or full-fan mode in the laptop maker''s control app.'
 }
 ```
 
