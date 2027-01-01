@@ -133,3 +133,37 @@ disposition in the next session log and roll-up.
 - **Checks:** `./build.ps1` (lint and tests), plus a 1-minute `-Investigate` run on a real laptop
   under Windows PowerShell 5.1, with the temperature, passive limit and throttle values still filled in.
 
+### 2027-01-01: WinHealth v0.3.4, driver, firmware and ransomware checks
+
+- **Status:** PR open (work from 2026-12-29 and 12-30; renumbered from 0.3.3, which the
+  investigation fix took first). Outcome: WinHealth flags known vulnerable or malicious kernel drivers and
+  shows whether the BIOS and CPU microcode look out of date.
+- **What changed:** `drivers.knownbad` (offline, every run): registered kernel drivers plus unregistered
+  `.sys` files in System32\drivers, matched by file name against a built-in list of 23 abused drivers
+  (ThrottleStop, RTCore64, WinRing0, DBUtil and others). Name-only, so always Warn with steps to
+  confirm. `firmware.bios` and `firmware.microcode` (Info): BIOS version, date and age; running
+  microcode revision and whether Windows replaced the BIOS one. With `-VulnScan`: `vulns.drivers`
+  hashes every driver (SHA-256) against the LOLDrivers CSV (loldrivers.io, GitHub fallback); Problem
+  if a match is running, starts with Windows or is listed as malicious, else Warn. Same name with a
+  different hash is a separate Info row. A hash run turns the name-only Warn into Info.
+  `vulns.microcode` compares the revision with Intel's release notes; Warn only when Intel's newer
+  revision is over 180 days old, since OEM BIOS and Windows Update ship it later. AMD is Skipped.
+- **Checks:** `./build.ps1 -Task Lint -Path windows/WinHealth.ps1` clean on PowerShell 7.5.4 (Linux).
+  The new functions were run on Linux with mocked CIM and registry data, the real LOLDrivers CSV
+  (720 entries, 2,237 hashes) and Intel's real release notes: a ThrottleStop hash match came out
+  Problem, an RTCore64 with another hash came out Info, and an i7-11800H at 0x52 came out Warn
+  against Intel's 0x58.
+- **Not covered:** not run on Windows yet. Authenticode-hash matches (some LOLDrivers entries list
+  only those) are not computed. Unreadable driver files are counted, not hashed; run as admin to
+  hash all of them.
+- **Same PR, 2026-12-30: ransomware readiness.** New `Ransomware readiness` category: `ransom.cfa`
+  (controlled folder access mode, custom folders, top-level system-drive folders it doesn't cover),
+  `ransom.asr` (the c1db55ab ransomware rule; Problem if it blocks while cloud protection is off),
+  `ransom.backup` (Kopia repository.config and log activity, File History config, Backup and Restore
+  event 4, backup apps in the uninstall list; Problem if none, Warn if only OneDrive sync or nothing
+  ran in 14 days, otherwise Info since a copy out of ransomware's reach can't be proven), and
+  `ransom.summary` (Info, reuses existing rows, nothing checked twice). Per-user reads use the console
+  user's profile and HKU hive when an elevated window runs as another account (F1). Lint clean;
+  mock-tested on Linux with blocking, audit and off modes and with and without Kopia. Not run on
+  Windows yet.
+
