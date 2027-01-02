@@ -286,8 +286,12 @@ function Invoke-KitBw {
 }
 
 function Get-KitBwSecret {
-    # Reads the password field of a Bitwarden login item. Returns $null when it can't, and says why.
-    param([Parameter(Mandatory)][string] $ItemName, [switch] $NonInteractive)
+    # Reads the password (default) or notes field of a Bitwarden item. Returns $null when it can't, and says why.
+    param(
+        [Parameter(Mandatory)][string] $ItemName,
+        [ValidateSet('Password', 'Notes')][string] $Field = 'Password',
+        [switch] $NonInteractive
+    )
     if (-not (Get-Command -Name 'bw' -CommandType Application -ErrorAction SilentlyContinue)) {
         Write-Warning 'Bitwarden CLI (bw) not found. Install it with: winget install Bitwarden.CLI'
         return $null
@@ -317,12 +321,14 @@ function Get-KitBwSecret {
         $weUnlocked = $true
     }
     try {
-        $read = Invoke-KitBw -ArgumentList 'get', 'password', $ItemName
-        if ($read.ExitCode -ne 0 -or -not $read.StdOut.Trim()) {
-            Write-Warning ("Bitwarden: could not read the password of '{0}'. Check that exactly one item has that name, or run 'bw sync'." -f $ItemName)
+        $bwField = if ($Field -eq 'Notes') { 'notes' } else { 'password' }
+        $read = Invoke-KitBw -ArgumentList 'get', $bwField, '--', $ItemName
+        $rawText = if ($null -eq $read.StdOut) { '' } else { $read.StdOut.Replace("`r`n", "`n").Replace("`r", "`n").Trim() }
+        if ($read.ExitCode -ne 0 -or -not $rawText -or ($Field -eq 'Notes' -and $rawText -eq 'null')) {
+            Write-Warning ("Bitwarden: could not read the {0} of '{1}'. Check that exactly one item has that name, or run 'bw sync'." -f $bwField, $ItemName)
             return $null
         }
-        return $read.StdOut.Trim()
+        return $rawText
     } finally {
         if ($weUnlocked) {
             $null = Invoke-KitBw -ArgumentList 'lock'
@@ -337,8 +343,9 @@ function Get-KitSecret {
         Reads a secret from the first source that has it, in the order the script allows.
     .DESCRIPTION
         One reader, several sources, because one size doesn't fit all (CONVENTIONS.md, Secrets):
-          Bitwarden    login item's password, via bw. Laptop scripts. Unlocks only when interactive,
-                       and locks the vault again afterwards.
+          Bitwarden    login item's password (or Secure Note notes via -BitwardenField Notes), via
+                       bw. Laptop scripts. Unlocks only when interactive, and locks the vault again
+                       afterwards.
           AzKeyVault   Get-AzKeyVaultSecret. Cloud and CI, after Connect-AzAccount with a managed
                        identity or OIDC (the caller signs in; this function never does).
           Prompt       hidden Read-Host. One-off setup. Skipped when non-interactive.
@@ -357,6 +364,8 @@ function Get-KitSecret {
         [Parameter(Mandatory)][string] $Name,
         [ValidateSet('Bitwarden', 'AzKeyVault', 'Prompt', 'Environment')]
         [string[]] $Source = @('Bitwarden'),
+        [ValidateSet('Password', 'Notes')]
+        [string] $BitwardenField = 'Password',
         [string] $EnvironmentVariable,
         [string] $VaultName,
         [switch] $NonInteractive,
@@ -368,7 +377,7 @@ function Get-KitSecret {
     foreach ($s in $Source) {
         switch ($s) {
             'Bitwarden' {
-                $value = Get-KitBwSecret -ItemName $Name -NonInteractive:$NonInteractive
+                $value = Get-KitBwSecret -ItemName $Name -Field $BitwardenField -NonInteractive:$NonInteractive
             }
             'AzKeyVault' {
                 if (-not $VaultName) { throw 'Get-KitSecret: -VaultName is required for the AzKeyVault source.' }

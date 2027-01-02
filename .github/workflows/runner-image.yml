@@ -56,8 +56,10 @@ jobs:
             test -x /home/runner/config.sh
             test -x /home/runner/run.sh
             bash --version | head -n 1
+            base64 --version | head -n 1
             curl --version | head -n 1
             jq --version
+            openssl version
             git --version
             python3 -c "import yaml; print(\"pyyaml OK\")"
             shellcheck --version | head -n 2

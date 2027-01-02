@@ -241,6 +241,32 @@ Describe 'Get-KitSecret' {
                 Get-KitSecret -Name 'x' -Source Bitwarden, Environment -EnvironmentVariable KIT_TEST_SECRET -WarningAction SilentlyContinue | Should -Be 'from-env'
             } finally { Remove-Item Env:\KIT_TEST_SECRET }
         }
+        It 'reads the notes field with -- separator and normalizes CRLF to LF' {
+            $script:bwArgs = $null
+            Mock -ModuleName ScriptKit Invoke-KitBw {
+                switch ($ArgumentList[0]) {
+                    'status' { [pscustomobject]@{ ExitCode = 0; StdOut = '{"status":"unlocked"}'; StdErr = '' } }
+                    'get' {
+                        $script:bwArgs = $ArgumentList
+                        [pscustomobject]@{ ExitCode = 0; StdOut = "line1`r`nline2`r`n"; StdErr = '' }
+                    }
+                    default { throw "unexpected bw $($ArgumentList -join ' ')" }
+                }
+            }
+            Get-KitSecret -Name '-leading-dash-item' -BitwardenField Notes | Should -BeExactly "line1`nline2"
+            @($script:bwArgs) | Should -Be @('get', 'notes', '--', '-leading-dash-item')
+        }
+        It 'treats literal null from bw get notes as missing' {
+            Mock -ModuleName ScriptKit Invoke-KitBw {
+                switch ($ArgumentList[0]) {
+                    'status' { [pscustomobject]@{ ExitCode = 0; StdOut = '{"status":"unlocked"}'; StdErr = '' } }
+                    'get' { [pscustomobject]@{ ExitCode = 0; StdOut = "null`n"; StdErr = '' } }
+                    default { throw "unexpected bw $($ArgumentList -join ' ')" }
+                }
+            }
+            Get-KitSecret -Name 'Empty Note' -BitwardenField Notes -WarningVariable warn -WarningAction SilentlyContinue | Should -BeNullOrEmpty
+            ($warn -join ' ') | Should -Match 'notes'
+        }
     }
 }
 

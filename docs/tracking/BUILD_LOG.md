@@ -147,3 +147,23 @@ disposition in the next session log and roll-up.
   is missing `Pester.ScriptScope.ps1`, so full Pester 6.2.0 runs in CI); `runner-image.yml` YAML parsed
   cleanly and builds/smoke-tests in CI.
 
+### 2027-01-01: GitHub App authentication for Register-RepoRunner.ps1
+
+- **Status:** PR open (`feat/github-app-runner-auth`).
+- **What changed:** Added `-AuthMode GitHubApp` support (alongside backward-compatible `-AuthMode Pat`)
+  to `github/Register-RepoRunner.ps1` with RS256 JWT signing (`New-GitHubAppJwt`), PEM validation
+  (`Format-PemPrivateKey`), attenuated installation tokens (`Get-GitHubAppInstallationToken`),
+  `installation/repositories` pagination, orphan runner warnings, `-UpdateExisting`, `-RotateSecret`,
+  and renamed `Publish-AzurePatSecret` to `Publish-AzureRunnerSecret`. Extended `ScriptKit`
+  `Get-KitBwSecret` / `Get-KitSecret` with `-Field Notes` / `-BitwardenField Notes`, `--` argument
+  separator, `'null'` handling, and CRLF-to-LF normalization. Added explicit `openssl` install to
+  `github/runner-image/Dockerfile` and `openssl`/`base64` smoke checks to `.github/workflows/runner-image.yml`.
+- **Checks:** `./build.ps1 -Task Lint` clean (6/6 files); Pester 6.0.0 passed 112/112 across
+  `kit/tests` and `github/tests/Register-RepoRunner.Tests.ps1` (83/83 on re-run after fixing the
+  `New-GitHubAppJwt` ShouldProcess warning and base64url test fixture); Windows PowerShell 5.1
+  Pester 5.7.1 passed 35/35 on `kit/tests/ScriptKit.Tests.ps1`. Local OneDrive Pester 6.2.0 is
+  missing `Pester.ScriptScope.ps1`, so CI validates Pester 6.2.0 and `runner-image.yml`.
+- **Prerequisite:** `-Target Azure -AuthMode GitHubApp` requires the paired `avd-ops`
+  `templates/github-private-runner/main.bicep` update (`authMode='githubApp'`). `-AuthMode Pat`
+  remains the default.
+

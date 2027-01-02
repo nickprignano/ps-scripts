@@ -26,34 +26,55 @@
              registration, so nothing needs a token at boot.
       Azure  One Azure Container Apps job per repository, deployed from avd-ops'
              templates/github-private-runner/main.bicep (-TemplatePath, a checkout of avd-ops).
-             Ephemeral, $0 while idle. The PAT lives in Key Vault and the jobs read it with their
-             managed identity. Needs the Azure CLI, signed in (az login).
+             Ephemeral, $0 while idle. The PAT or GitHub App PEM private key lives in Key Vault
+             and the jobs read it with their managed identity. Needs the Azure CLI, signed in
+             (az login).
 
-    Secrets (CONVENTIONS.md): the GitHub PAT comes from Bitwarden (login item -TokenItem, secret in
-    the password field), else a hidden prompt. Never from a parameter or an environment file.
-    -TokenSource GhCli uses your GitHub CLI login instead (`gh auth token`, read into memory only).
-    That token covers every repository you can reach and doesn't expire, so prefer a fine-grained
-    PAT once you have one.
-    The PAT needs, on the repositories it covers: Actions (read, required by the Azure KEDA
-    scaler), Administration (read and write), Contents (read) and Metadata (read). Runner
-    registration tokens are passed to config.sh through its ACTIONS_RUNNER_INPUT_TOKEN variable,
-    never on a command line.
+    Authentication (-AuthMode):
+      Pat        (Default) Fine-grained GitHub PAT from Bitwarden (login item -TokenItem, password
+                 field), GhCli (`gh auth token`, broader, read into memory only), or a hidden
+                 prompt. Never from a parameter or an environment file.
+                 Required repository permissions: Actions (read, required by the Azure KEDA
+                 scaler), Administration (read and write), Contents (read, for workflow scanning),
+                 and Metadata (read).
+      GitHubApp  Private GitHub App ID (-AppId), Installation ID (-InstallationId), and raw
+                 multiline UTF-8 RSA PEM private key from Bitwarden (Secure Note -AppKeyItem,
+                 notes field), a local file (-AppKeyPath), or a prompt. Never pass PEM content on
+                 the command line. Mints short-lived RS256 JWTs and attenuated installation tokens.
+                 With -Target Azure, requires an avd-ops templates/github-private-runner/main.bicep
+                 version that supports authMode=githubApp.
+
+    Runner registration tokens are passed to config.sh through its ACTIONS_RUNNER_INPUT_TOKEN
+    variable, never on a command line.
 
 .PARAMETER Owner
     GitHub user or organization that owns the repositories.
 .PARAMETER Target
     Local or Azure.
 .PARAMETER Repository
-    Only consider these repository names. Default: every repository of -Owner.
+    Only consider these repository names (repo names only, not owner/repo). Default: every
+    repository of -Owner (or every repository in the GitHub App installation).
 .PARAMETER IncludeAllPrivate
     Give every private, active repository a runner, even with no workflow that asks for one.
 .PARAMETER Apply
     Carry out the plan, one confirmed change at a time.
+.PARAMETER AuthMode
+    Authentication mode: Pat (default) or GitHubApp.
 .PARAMETER TokenSource
-    Where the GitHub token comes from, tried in order: Bitwarden, GhCli (gh auth token), Prompt.
-    Default: Bitwarden, then Prompt.
+    Where the GitHub credential comes from, tried in order: Bitwarden, GhCli (gh auth token;
+    Pat mode only), Prompt. Default: Bitwarden, then Prompt.
 .PARAMETER TokenItem
-    Bitwarden item holding the GitHub PAT. Default 'GitHub Runner Admin PAT'.
+    Bitwarden login item holding the GitHub PAT. Default 'GitHub Runner Admin PAT'.
+.PARAMETER AppId
+    GitHubApp mode: numeric GitHub App ID.
+.PARAMETER InstallationId
+    GitHubApp mode: numeric GitHub App Installation ID.
+.PARAMETER AppKeyItem
+    GitHubApp mode: Bitwarden Secure Note holding the raw multiline UTF-8 PEM private key.
+    Default 'GitHub Runner App Private Key'.
+.PARAMETER AppKeyPath
+    GitHubApp mode: optional path to a local PEM private key file (warned if group/world-readable
+    on Linux/macOS; delete temporary copies after uploading).
 .PARAMETER RunnerRoot
     Local: where runners are installed. Default ~/actions-runners.
 .PARAMETER RunnerVersion
@@ -65,9 +86,16 @@
 .PARAMETER Location
     Azure: region. Default centralus.
 .PARAMETER KeyVaultName
-    Azure: Key Vault (RBAC model) in -ResourceGroup that holds the PAT. Created if missing.
+    Azure: Key Vault (RBAC model) in -ResourceGroup that holds the PAT or App PEM key. Created if missing.
 .PARAMETER PatSecretName
     Azure: Key Vault secret name for the PAT. Default github-runner-pat.
+.PARAMETER AppKeySecretName
+    Azure: Key Vault secret name for the GitHub App PEM private key. Default github-runner-app-key.
+.PARAMETER UpdateExisting
+    Azure: redeploy existing jobs even when no new repository is being registered (for example,
+    to switch auth mode or update template parameters).
+.PARAMETER RotateSecret
+    Azure: overwrite the existing Key Vault secret value instead of keeping the current version.
 .PARAMETER TemplatePath
     Azure: path to avd-ops templates/github-private-runner/main.bicep.
 .PARAMETER NamePrefix
@@ -100,6 +128,9 @@
 
 .EXAMPLE
     ./Register-RepoRunner.ps1 -Owner nickprignano -Target Azure -KeyVaultName kv-gh-runners -TemplatePath ~/src/avd-ops/templates/github-private-runner/main.bicep -Apply
+
+.EXAMPLE
+    ./Register-RepoRunner.ps1 -Owner contoso -Target Azure -AuthMode GitHubApp -AppId 123456 -InstallationId 78901234 -KeyVaultName kv-gh-runners -TemplatePath ~/src/avd-ops/templates/github-private-runner/main.bicep -Apply
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -108,15 +139,23 @@ param(
     [string[]] $Repository,
     [switch] $IncludeAllPrivate,
     [switch] $Apply,
+    [ValidateSet('Pat', 'GitHubApp')][string] $AuthMode = 'Pat',
     [ValidateSet('Bitwarden', 'GhCli', 'Prompt')][string[]] $TokenSource = @('Bitwarden', 'Prompt'),
     [string] $TokenItem = 'GitHub Runner Admin PAT',
+    [ValidatePattern('^$|^[1-9]\d*$')][string] $AppId,
+    [ValidatePattern('^$|^[1-9]\d*$')][string] $InstallationId,
+    [string] $AppKeyItem = 'GitHub Runner App Private Key',
+    [string] $AppKeyPath,
     [string] $RunnerRoot,
     [string] $RunnerVersion,
     [string[]] $Label = @(),
     [string] $ResourceGroup = 'rg-github-runners',
     [string] $Location = 'centralus',
     [string] $KeyVaultName,
-    [string] $PatSecretName = 'github-runner-pat',
+    [ValidatePattern('^[a-zA-Z0-9-]{1,127}$')][string] $PatSecretName = 'github-runner-pat',
+    [ValidatePattern('^[a-zA-Z0-9-]{1,127}$')][string] $AppKeySecretName = 'github-runner-app-key',
+    [switch] $UpdateExisting,
+    [switch] $RotateSecret,
     [string] $TemplatePath,
     [string] $NamePrefix = 'gh-runner',
     [string] $RunnerImage,
@@ -203,6 +242,170 @@ function Get-RunnerExtraLabel {
             Where-Object { $_ -and $_ -notin @('self-hosted', 'linux', 'x64') } | Select-Object -Unique)
 }
 
+function ConvertTo-Base64Url {
+    param([Parameter(Mandatory)][byte[]] $Bytes)
+    [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+function Format-PemPrivateKey {
+    # Validates and normalizes a raw multiline UTF-8 RSA PEM private key (PKCS#1 or PKCS#8).
+    # Rejects BOM-corrupted, single-line escaped, encrypted, EC, or public keys.
+    param([Parameter(Mandatory)][AllowEmptyString()][string] $PemText)
+    $normalized = $PemText
+    if ($normalized.StartsWith([char]0xFEFF)) {
+        $normalized = $normalized.Substring(1)
+    }
+    $normalized = $normalized.Replace("`r`n", "`n").Replace("`r", "`n").Trim()
+    if (-not $normalized) {
+        throw 'GitHub App private key is empty.'
+    }
+    if (-not $normalized.Contains("`n")) {
+        throw 'GitHub App private key must be raw multiline UTF-8 PEM (no single-line literal \n escapes).'
+    }
+    if ($normalized -match 'ENCRYPTED PRIVATE KEY') {
+        throw 'GitHub App private key must not be encrypted with a passphrase.'
+    }
+    if ($normalized -match 'BEGIN EC PRIVATE KEY' -or $normalized -match 'BEGIN PUBLIC KEY') {
+        throw 'GitHub App private key must be an unencrypted RSA private key (PKCS#1 or PKCS#8).'
+    }
+    $m = [regex]::Match($normalized, '^-----BEGIN (RSA )?PRIVATE KEY-----\n[\s\S]+\n-----END (RSA )?PRIVATE KEY-----$')
+    if (-not $m.Success) {
+        throw 'GitHub App private key does not have valid matching RSA PRIVATE KEY or PRIVATE KEY PEM markers.'
+    }
+    $beginKind = [regex]::Match($normalized, '^-----BEGIN (RSA )?PRIVATE KEY-----').Groups[1].Value
+    $endKind = [regex]::Match($normalized, '-----END (RSA )?PRIVATE KEY-----$').Groups[1].Value
+    if ($beginKind -ne $endKind) {
+        throw 'GitHub App private key PEM BEGIN/END markers do not match.'
+    }
+    $rsa = [System.Security.Cryptography.RSA]::Create()
+    try {
+        $rsa.ImportFromPem($normalized)
+    } catch {
+        throw ("GitHub App private key could not be loaded as an RSA PEM key: {0}" -f $_.Exception.Message)
+    } finally {
+        $rsa.Dispose()
+    }
+    return ($normalized + "`n")
+}
+
+function New-GitHubAppJwt {
+    # Signs an RS256 GitHub App JWT (iat = now - 30, exp = now + 120) using .NET RSA directly.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Creates an in-memory JWT string without changing system state.')]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^[1-9]\d*$')][string] $AppId,
+        [Parameter(Mandatory)][string] $PrivateKeyPem,
+        [Nullable[long]] $NowUnixSeconds
+    )
+    $pem = Format-PemPrivateKey -PemText $PrivateKeyPem
+    $now = if ($null -ne $NowUnixSeconds) { [long]$NowUnixSeconds } else { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+    $iat = $now - 30
+    $exp = $now + 120
+    $headerJson = '{"alg":"RS256","typ":"JWT"}'
+    $payloadJson = ([ordered]@{ iat = $iat; exp = $exp; iss = $AppId } | ConvertTo-Json -Compress)
+    $headerB64 = ConvertTo-Base64Url -Bytes ([System.Text.Encoding]::UTF8.GetBytes($headerJson))
+    $payloadB64 = ConvertTo-Base64Url -Bytes ([System.Text.Encoding]::UTF8.GetBytes($payloadJson))
+    $signingInput = "$headerB64.$payloadB64"
+    $signingBytes = [System.Text.Encoding]::ASCII.GetBytes($signingInput)
+    $rsa = [System.Security.Cryptography.RSA]::Create()
+    try {
+        $rsa.ImportFromPem($pem)
+        $sigBytes = $rsa.SignData(
+            $signingBytes,
+            [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+            [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
+        )
+    } finally {
+        $rsa.Dispose()
+        $pem = $null
+    }
+    $sigB64 = ConvertTo-Base64Url -Bytes $sigBytes
+    return "$signingInput.$sigB64"
+}
+
+function Get-GitHubAppPrivateKey {
+    # Loads the GitHub App RSA private key from -AppKeyPath, Bitwarden Secure Note, or a path prompt.
+    param(
+        [string[]] $Source = @('Bitwarden', 'Prompt'),
+        [string] $Item = 'GitHub Runner App Private Key',
+        [string] $KeyPath
+    )
+    if ($KeyPath) {
+        if (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) {
+            throw "GitHub App private key file not found: $KeyPath"
+        }
+        if (-not $IsWindows) {
+            $statArgs = if ($IsMacOS) { @('-f', '%Lp', $KeyPath) } else { @('-c', '%a', $KeyPath) }
+            $perm = Invoke-KitNative -FilePath 'stat' -ArgumentList $statArgs -AllowFailure
+            if ($perm.ExitCode -eq 0 -and $perm.StdOut.Trim() -match '^[0-7]{3,4}$') {
+                $mode = $perm.StdOut.Trim()
+                $tail = $mode.Substring($mode.Length - 2)
+                if ($tail -ne '00') {
+                    Write-Warning ("Key file '{0}' has permissions {1}. Restrict it with: chmod 600 '{0}'" -f $KeyPath, $mode)
+                }
+            }
+        }
+        Write-Warning "Reading GitHub App private key from file. Delete temporary .pem copies (especially in ~/clouddrive) after uploading."
+        return (Format-PemPrivateKey -PemText ([IO.File]::ReadAllText($KeyPath, [System.Text.Encoding]::UTF8)))
+    }
+    foreach ($s in $Source) {
+        switch ($s) {
+            'GhCli' {
+                Write-Warning 'GhCli token source is not supported in GitHubApp mode; skipping.'
+            }
+            'Bitwarden' {
+                $raw = Get-KitSecret -Name $Item -Source Bitwarden -BitwardenField Notes
+                if ($raw) { return (Format-PemPrivateKey -PemText $raw) }
+            }
+            'Prompt' {
+                if (-not (Test-KitInteractive)) {
+                    Write-Verbose 'Skipping the prompt source: non-interactive run.'
+                } else {
+                    $enteredPath = Read-Host -Prompt "Enter path to GitHub App PEM private key file (will not be echoed on CLI)"
+                    if ($enteredPath) {
+                        return (Get-GitHubAppPrivateKey -KeyPath $enteredPath.Trim())
+                    }
+                }
+            }
+        }
+    }
+    throw ("No GitHub App private key found in: {0}. Use -AppKeyPath or store the PEM key in Bitwarden Secure Note '{1}'." -f ($Source -join ', '), $Item)
+}
+
+function Get-GitHubAppInstallationToken {
+    # Exchanges a short-lived GitHub App JWT for an attenuated installation access token.
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^[1-9]\d*$')][string] $AppId,
+        [Parameter(Mandatory)][ValidatePattern('^[1-9]\d*$')][string] $InstallationId,
+        [Parameter(Mandatory)][string] $PrivateKeyPem,
+        [hashtable] $Permissions,
+        [string[]] $Repositories
+    )
+    $jwt = $null
+    try {
+        if ($Permissions -and $Permissions.ContainsKey('administration') -and (-not $Repositories -or @($Repositories).Count -eq 0)) {
+            throw 'Refusing to mint an unscoped GitHub App token with administration permissions; pass -Repositories.'
+        }
+        $jwt = New-GitHubAppJwt -AppId $AppId -PrivateKeyPem $PrivateKeyPem
+        $body = [ordered]@{}
+        if ($Permissions -and $Permissions.Count -gt 0) {
+            $body.permissions = $Permissions
+        }
+        if ($Repositories -and @($Repositories).Count -gt 0) {
+            $body.repositories = @($Repositories)
+        }
+        $bodyJson = if ($body.Count -gt 0) { $body | ConvertTo-Json -Compress -Depth 4 } else { '{}' }
+        $resp = Invoke-GitHubApi -Method POST -Path "app/installations/$InstallationId/access_tokens" -Token $jwt -Body $bodyJson
+        $tok = if ($resp -and $resp.PSObject.Properties['token']) { [string]$resp.token } else { '' }
+        if (-not $tok) {
+            throw "GitHub App installation token exchange for installation '$InstallationId' returned no token."
+        }
+        return $tok
+    } finally {
+        $jwt = $null
+    }
+}
+
 #endregion
 
 #region GitHub ---------------------------------------------------------------------------------------
@@ -249,13 +452,19 @@ function Invoke-GitHubApi {
         [Parameter(Mandatory)][string] $Path,
         [string] $Method = 'GET',
         [string] $Token,
-        [string] $Accept = 'application/vnd.github+json'
+        [string] $Accept = 'application/vnd.github+json',
+        [string] $Body
     )
     $headers = @{ Accept = $Accept; 'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'ps-scripts-register-runner' }
     if ($Token) { $headers.Authorization = "Bearer $Token" }
     $uri = if ($Path -match '^https://') { $Path } else { 'https://api.github.com/' + $Path.TrimStart('/') }
+    $params = @{ Uri = $uri; Method = $Method; Headers = $headers }
+    if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {
+        $params.Body = $Body
+        $params.ContentType = 'application/json'
+    }
     Invoke-KitWithRetry -Name "GitHub $Method $Path" {
-        Invoke-RestMethod -Uri $uri -Method $Method -Headers $headers
+        Invoke-RestMethod @params
     }
 }
 
@@ -271,7 +480,30 @@ function Get-GitHubPaged {
 }
 
 function Get-OwnerRepository {
-    param([Parameter(Mandatory)][string] $Owner, [Parameter(Mandatory)][string] $Token)
+    param(
+        [Parameter(Mandatory)][string] $Owner,
+        [Parameter(Mandatory)][string] $Token,
+        [ValidateSet('Pat', 'GitHubApp')][string] $AuthMode = 'Pat'
+    )
+    if ($AuthMode -eq 'GitHubApp') {
+        for ($page = 1; $page -le 50; $page++) {
+            $resp = Invoke-GitHubApi -Path ('installation/repositories?per_page=100&page={0}' -f $page) -Token $Token
+            $items = @()
+            if ($resp -and $resp.PSObject.Properties['repositories'] -and $null -ne $resp.repositories) {
+                $items = @($resp.repositories | Where-Object { $null -ne $_ })
+            }
+            foreach ($i in $items) {
+                if ($i.PSObject.Properties['owner'] -and $i.owner -and ($i.owner.login -ieq $Owner)) {
+                    $i
+                }
+            }
+            if ($items.Count -lt 100) { break }
+            if ($page -eq 50) {
+                Write-Warning "GitHub App installation repository listing reached the 5,000-repository cap (50 pages); results may be incomplete."
+            }
+        }
+        return
+    }
     $me = Invoke-GitHubApi -Path 'user' -Token $Token
     if ($me.login -eq $Owner) {
         Get-GitHubPaged -Path 'user/repos?affiliation=owner' -Token $Token
@@ -420,12 +652,19 @@ function Get-AzureRunnerJob {
     foreach ($n in @($r.StdOut | ConvertFrom-Json)) { $n }
 }
 
-function Publish-AzurePatSecret {
-    # Creates the resource group and Key Vault if needed, and stores the PAT once. The PAT goes to az
-    # on stdin (--file /dev/stdin), never on its command line. Returns the secret URI.
-    param([Parameter(Mandatory)][string] $ResourceGroup, [Parameter(Mandatory)][string] $Location,
-        [Parameter(Mandatory)][string] $Vault, [Parameter(Mandatory)][string] $SecretName,
-        [Parameter(Mandatory)][string] $Token, [hashtable] $Tag)
+function Publish-AzureRunnerSecret {
+    # Creates the resource group and Key Vault if needed, and stores the runner auth secret (PAT or
+    # raw multiline UTF-8 PEM key). The secret goes to az on stdin (--file /dev/stdin), never on a
+    # command line. Returns the versionless secret URI.
+    param(
+        [Parameter(Mandatory)][string] $ResourceGroup,
+        [Parameter(Mandatory)][string] $Location,
+        [Parameter(Mandatory)][string] $Vault,
+        [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9-]{1,127}$')][string] $SecretName,
+        [Parameter(Mandatory)][Alias('Token')][string] $SecretValue,
+        [hashtable] $Tag,
+        [switch] $Force
+    )
     $rgArgs = @('group', 'create', '-n', $ResourceGroup, '-l', $Location, '-o', 'none')
     $tagArgs = @()
     if ($Tag -and $Tag.Count -gt 0) {
@@ -442,9 +681,12 @@ function Publish-AzurePatSecret {
         if ($tagArgs.Count -gt 0) { $kvArgs += $tagArgs }
         $vaultId = (Invoke-Az -ArgumentList $kvArgs).StdOut.Trim()
     }
-    $existing = Invoke-Az -ArgumentList 'keyvault', 'secret', 'list', '--vault-name', $Vault, '--query', "[?name=='$SecretName'].id", '-o', 'tsv' -AllowFailure
-    if ($existing.ExitCode -eq 0 -and $existing.StdOut.Trim()) {
-        return ('https://{0}.vault.azure.net/secrets/{1}' -f $Vault, $SecretName)
+    $secretUri = ('https://{0}.vault.azure.net/secrets/{1}' -f $Vault, $SecretName)
+    if (-not $Force) {
+        $existing = Invoke-Az -ArgumentList 'keyvault', 'secret', 'list', '--vault-name', $Vault, '--query', "[?name=='$SecretName'].id", '-o', 'tsv' -AllowFailure
+        if ($existing.ExitCode -eq 0 -and $existing.StdOut.Trim()) {
+            return $secretUri
+        }
     }
     # An RBAC vault gives its creator no data access: grant Secrets Officer, then wait for it to apply.
     $me = (Invoke-Az -ArgumentList 'ad', 'signed-in-user', 'show', '--query', 'id', '-o', 'tsv').StdOut.Trim()
@@ -452,8 +694,8 @@ function Publish-AzurePatSecret {
         '--role', 'Key Vault Secrets Officer', '--scope', $vaultId, '-o', 'none' -AllowFailure
     for ($i = 1; $i -le 10; $i++) {
         $set = Invoke-Az -ArgumentList 'keyvault', 'secret', 'set', '--vault-name', $Vault, '--name', $SecretName,
-            '--file', '/dev/stdin', '--encoding', 'utf-8', '-o', 'none' -InputText $Token -AllowFailure
-        if ($set.ExitCode -eq 0) { return ('https://{0}.vault.azure.net/secrets/{1}' -f $Vault, $SecretName) }
+            '--file', '/dev/stdin', '--encoding', 'utf-8', '-o', 'none' -InputText $SecretValue -AllowFailure
+        if ($set.ExitCode -eq 0) { return $secretUri }
         Write-Verbose "Key Vault not writable yet (attempt $i): $($set.StdErr)"
         Start-Sleep -Seconds 20
     }
@@ -462,25 +704,47 @@ function Publish-AzurePatSecret {
 
 function Publish-AzureRunnerJob {
     # One deployment of the avd-ops template with every repository that should have a job.
-    param([Parameter(Mandatory)][string] $ResourceGroup, [Parameter(Mandatory)][string] $Template,
-        [Parameter(Mandatory)][string] $Owner, [Parameter(Mandatory)][string[]] $Repos,
-        [Parameter(Mandatory)][string] $SecretUri, [Parameter(Mandatory)][string] $Vault,
-        [Parameter(Mandatory)][string] $Prefix, [string[]] $Label,
-        [string] $RunnerImage, [int] $MaxExecutions, [int] $ReplicaTimeoutSeconds,
-        [switch] $NoDefaultLabels, [hashtable] $Tag)
+    param(
+        [Parameter(Mandatory)][string] $ResourceGroup,
+        [Parameter(Mandatory)][string] $Template,
+        [Parameter(Mandatory)][string] $Owner,
+        [Parameter(Mandatory)][string[]] $Repos,
+        [Parameter(Mandatory)][string] $SecretUri,
+        [Parameter(Mandatory)][string] $Vault,
+        [Parameter(Mandatory)][string] $Prefix,
+        [string[]] $Label,
+        [ValidateSet('Pat', 'GitHubApp')][string] $AuthMode = 'Pat',
+        [string] $AppId,
+        [string] $InstallationId,
+        [string] $RunnerImage,
+        [int] $MaxExecutions,
+        [int] $ReplicaTimeoutSeconds,
+        [switch] $NoDefaultLabels,
+        [hashtable] $Tag
+    )
     $labels = @('self-hosted', 'linux', 'x64') + @(Get-RunnerExtraLabel -Label $Label)
     $params = [ordered]@{
         '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
         contentVersion = '1.0.0.0'
         parameters     = [ordered]@{
-            githubOwner                = @{ value = $Owner }
-            githubRepos                = @{ value = @($Repos) }
-            runnerScope                = @{ value = 'repo' }
-            githubPatKeyVaultSecretUri = @{ value = $SecretUri }
-            keyVaultName               = @{ value = $Vault }
-            namePrefix                 = @{ value = $Prefix }
-            runnerLabels               = @{ value = ($labels -join ',') }
+            githubOwner  = @{ value = $Owner }
+            githubRepos  = @{ value = @($Repos) }
+            runnerScope  = @{ value = 'repo' }
+            keyVaultName = @{ value = $Vault }
+            namePrefix   = @{ value = $Prefix }
+            runnerLabels = @{ value = ($labels -join ',') }
         }
+    }
+    if ($AuthMode -eq 'GitHubApp') {
+        if (-not $AppId -or -not $InstallationId) {
+            throw 'Publish-AzureRunnerJob: -AppId and -InstallationId are required when -AuthMode is GitHubApp.'
+        }
+        $params.parameters['authMode'] = @{ value = 'githubApp' }
+        $params.parameters['githubAppId'] = @{ value = $AppId }
+        $params.parameters['githubAppInstallationId'] = @{ value = $InstallationId }
+        $params.parameters['githubAppKeyKeyVaultSecretUri'] = @{ value = $SecretUri }
+    } else {
+        $params.parameters['githubPatKeyVaultSecretUri'] = @{ value = $SecretUri }
     }
     if ($RunnerImage) {
         $params.parameters['runnerImage'] = @{ value = $RunnerImage }
@@ -530,6 +794,16 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 if (-not $Owner) { throw '-Owner is required.' }
 if (-not $Target) { throw '-Target is required (Local or Azure).' }
+if ($Repository) {
+    $badRepos = @($Repository | Where-Object { $_ -match '/' })
+    if ($badRepos.Count -gt 0) {
+        throw ("Pass repository names only (no 'owner/repo' slashes): {0}" -f ($badRepos -join ', '))
+    }
+}
+if ($AuthMode -eq 'GitHubApp') {
+    if (-not $AppId) { throw '-AppId is required when -AuthMode is GitHubApp.' }
+    if (-not $InstallationId) { throw '-InstallationId is required when -AuthMode is GitHubApp.' }
+}
 
 $ScriptName = [IO.Path]::GetFileNameWithoutExtension($PSCommandPath)
 # $PSScriptRoot is empty in param defaults under 5.1 -File (L-012); resolve here like the templates.
@@ -548,7 +822,7 @@ if ($Target -eq 'Local') {
     if (-not $TemplatePath -or -not (Test-Path -LiteralPath $TemplatePath)) {
         throw '-TemplatePath must point to avd-ops templates/github-private-runner/main.bicep (clone avd-ops first).'
     }
-    if ($IsWindows) { throw 'The Azure target passes the PAT to az on /dev/stdin: run it from WSL, Linux, macOS or Cloud Shell.' }
+    if ($IsWindows) { throw 'The Azure target passes the secret to az on /dev/stdin: run it from WSL, Linux, macOS or Cloud Shell.' }
     Assert-KitTool -Name az -InstallHint 'https://learn.microsoft.com/cli/azure/install-azure-cli'
 }
 
@@ -562,26 +836,72 @@ $record = Open-KitRunRecord -Name $ScriptName -Directory $OutDir -Parameters $PS
 Clear-KitCheckResult -WhatIf:$false
 
 $exitCode = 0
-$token = $null
+$apiToken = $null
+$vaultSecretValue = $null
+$appPrivateKey = $null
 $package = $null
+$secretName = if ($AuthMode -eq 'GitHubApp') { $AppKeySecretName } else { $PatSecretName }
 try {
-    $token = Get-GitHubToken -Source $TokenSource -Item $TokenItem
-    $repos = @(Get-OwnerRepository -Owner $Owner -Token $token)
-    if ($Repository) { $repos = @($repos | Where-Object name -In $Repository) }
+    if ($AuthMode -eq 'GitHubApp') {
+        $appPrivateKey = Get-GitHubAppPrivateKey -Source $TokenSource -Item $AppKeyItem -KeyPath $AppKeyPath
+        $vaultSecretValue = $appPrivateKey
+        $discPerms = if ($IncludeAllPrivate) { @{ metadata = 'read' } } else { @{ metadata = 'read'; contents = 'read' } }
+        $apiToken = Get-GitHubAppInstallationToken -AppId $AppId -InstallationId $InstallationId -PrivateKeyPem $appPrivateKey -Permissions $discPerms
+    } else {
+        $apiToken = Get-GitHubToken -Source $TokenSource -Item $TokenItem
+        $vaultSecretValue = $apiToken
+    }
+
+    $discoveredRepos = @(Get-OwnerRepository -Owner $Owner -Token $apiToken -AuthMode $AuthMode)
+    $repos = $discoveredRepos
+    if ($Repository) {
+        if ($AuthMode -eq 'GitHubApp') {
+            $discoveredNames = @($discoveredRepos | ForEach-Object name)
+            $missingRepos = @($Repository | Where-Object { $_ -notin $discoveredNames })
+            if ($missingRepos.Count -gt 0) {
+                throw ("Requested repository not found in GitHub App installation '{0}' for owner '{1}': {2}" -f $InstallationId, $Owner, ($missingRepos -join ', '))
+            }
+        }
+        $repos = @($discoveredRepos | Where-Object name -In $Repository)
+    }
     Add-KitRunStep -Record $record -Name 'list repositories' -Status Succeeded -Detail "$($repos.Count) repositories"
 
+    $allJobs = @()
+    $allLocal = @()
     $have = if ($Target -eq 'Local') {
-        @(Get-LocalRunnerState -Root $RunnerRoot -Owner $Owner)
+        $allLocal = @(Get-LocalRunnerState -Root $RunnerRoot -Owner $Owner)
+        $allLocal
     } else {
-        $jobs = @(Get-AzureRunnerJob -ResourceGroup $ResourceGroup)
-        @($repos | Where-Object { (Get-RunnerJobName -Prefix $NamePrefix -Repo $_.name) -in $jobs } | ForEach-Object name)
+        $allJobs = @(Get-AzureRunnerJob -ResourceGroup $ResourceGroup)
+        @($repos | Where-Object { (Get-RunnerJobName -Prefix $NamePrefix -Repo $_.name) -in $allJobs } | ForEach-Object name)
+    }
+
+    if (-not $Repository) {
+        if ($Target -eq 'Azure') {
+            $expectedJobNames = @($discoveredRepos | ForEach-Object { Get-RunnerJobName -Prefix $NamePrefix -Repo $_.name })
+            $escapedPrefix = [System.Management.Automation.WildcardPattern]::Escape($NamePrefix)
+            $orphanJobs = @($allJobs | Where-Object { $_ -like "$escapedPrefix-*" -and $_ -notin $expectedJobNames })
+            foreach ($oj in $orphanJobs) {
+                Add-KitCheckResult -Id "orphan.$oj" -Category $Target -Check $oj -Status Warn -Value 'Orphan' `
+                    -Detail 'Existing Azure Container Apps job does not match any repository returned by discovery (for example, removed or uninstalled from the App).' `
+                    -Advice ("If no longer needed, delete manually: az containerapp job delete -n {0} -g {1} --yes" -f $oj, $ResourceGroup)
+            }
+        } else {
+            $discoveredNames = @($discoveredRepos | ForEach-Object name)
+            $orphanLocal = @($allLocal | Where-Object { $_ -notin $discoveredNames })
+            foreach ($ol in $orphanLocal) {
+                Add-KitCheckResult -Id "orphan.$ol" -Category $Target -Check $ol -Status Warn -Value 'Orphan' `
+                    -Detail 'Existing local runner does not match any repository returned by discovery.' `
+                    -Advice ("Remove the local runner service for {0}/{1} manually if it is no longer needed." -f $Owner, $ol)
+            }
+        }
     }
 
     $decisions = foreach ($r in $repos) {
         # Only private, active repositories are worth the workflow lookups.
         $wants = $false
         if ($r.private -and -not $r.archived -and -not $IncludeAllPrivate) {
-            $wants = Test-RepoWantsSelfHosted -Owner $Owner -Repo $r.name -Token $token
+            $wants = Test-RepoWantsSelfHosted -Owner $Owner -Repo $r.name -Token $apiToken
         }
         Get-RepoDecision -Repo $r -WantsSelfHosted $wants -HasRunner ($r.name -in $have) -IncludeAllPrivate:$IncludeAllPrivate
     }
@@ -599,14 +919,32 @@ try {
 
     $toRegister = @($decisions | Where-Object Action -EQ 'Register')
     $toRemove = @($decisions | Where-Object Action -EQ 'Remove')
+    $wanted = @($decisions | Where-Object Action -In 'Keep', 'Register' | ForEach-Object Name)
     Write-Host ('{0}: {1} to register, {2} to remove, {3} already in place, {4} skipped.' -f $Target, $toRegister.Count, $toRemove.Count,
         @($decisions | Where-Object Action -EQ 'Keep').Count, @($decisions | Where-Object Action -EQ 'Skip').Count)
 
     if (-not $Apply) {
-        if ($toRegister.Count + $toRemove.Count -gt 0) {
+        if ($toRegister.Count + $toRemove.Count -gt 0 -or (($UpdateExisting -or $RotateSecret) -and $wanted.Count -gt 0)) {
             Write-Host 'Nothing changed. Run again with -Apply to make these changes one at a time.' -ForegroundColor Cyan
             if ($Target -eq 'Local') {
-                Write-Host ('Each local runner takes roughly 0.5 to 0.7 GB of disk and about 100 MB of memory while idle (estimate).')
+                Write-Host 'Each local runner takes roughly 0.5 to 0.7 GB of disk and about 100 MB of memory while idle (estimate).'
+            } else {
+                $willDeploy = ($toRegister.Count -gt 0) -or ($UpdateExisting -and $wanted.Count -gt 0)
+                $willRotateOnly = (-not $willDeploy) -and $RotateSecret -and ($wanted.Count -gt 0)
+                if ($willDeploy -or $willRotateOnly) {
+                    $secretUriPreview = ('https://{0}.vault.azure.net/secrets/{1}' -f $KeyVaultName, $secretName)
+                    Write-Host ('Key Vault secret URI (versionless): {0}' -f $secretUriPreview)
+                }
+                if ($willDeploy) {
+                    $targetJobs = @($wanted | ForEach-Object { Get-RunnerJobName -Prefix $NamePrefix -Repo $_ })
+                    Write-Host ('Target Azure jobs ({0}): {1}' -f $AuthMode, ($targetJobs -join ', '))
+                    if ($AuthMode -eq 'GitHubApp') {
+                        Write-Host ('Estimated idle KEDA poll rate at 30s interval: ~{0} req/hr across {1} job(s) (standard App limit: 5,000 req/hr baseline).' -f (240 * $targetJobs.Count), $targetJobs.Count)
+                    }
+                    Write-Host 'Container Apps jobs cost $0 while idle and bill per second while executing (Consumption free grant applies; Log Analytics and Key Vault meters apply).'
+                } elseif ($willRotateOnly) {
+                    Write-Host 'Secret-only rotation: updates the Key Vault secret value without redeploying jobs.'
+                }
             }
         }
     } elseif ($Target -eq 'Local') {
@@ -615,7 +953,18 @@ try {
             $repoName = $d.Name
             $null = Invoke-KitFix -Id "remove.$repoName" -Description "Stop and remove the local runner for $Owner/$repoName ($($d.Reason))" `
                 -Irreversible -Record $record -WhatIf:$whatIf -Fix {
-                Unregister-LocalRunner -Owner $Owner -Repo $repoName -Token $token -Root $RunnerRoot
+                $repoToken = $null
+                try {
+                    $repoToken = if ($AuthMode -eq 'GitHubApp') {
+                        Get-GitHubAppInstallationToken -AppId $AppId -InstallationId $InstallationId -PrivateKeyPem $appPrivateKey `
+                            -Repositories @($repoName) -Permissions @{ administration = 'write' }
+                    } else {
+                        $apiToken
+                    }
+                    Unregister-LocalRunner -Owner $Owner -Repo $repoName -Token $repoToken -Root $RunnerRoot
+                } finally {
+                    if ($AuthMode -eq 'GitHubApp') { $repoToken = $null }
+                }
             }
         }
         foreach ($d in $toRegister) {
@@ -623,23 +972,44 @@ try {
             $ok = Invoke-KitFix -Id "register.$repoName" -Description "Register a local runner for $Owner/$repoName and install it as a service (needs sudo)" `
                 -Record $record -WhatIf:$whatIf -Fix {
                 if (-not $script:package) { $script:package = Get-RunnerPackage -Root $RunnerRoot -Version $RunnerVersion }
-                Register-LocalRunner -Owner $Owner -Repo $repoName -Token $token -Root $RunnerRoot -Package $script:package -Label $Label
+                $repoToken = $null
+                try {
+                    $repoToken = if ($AuthMode -eq 'GitHubApp') {
+                        Get-GitHubAppInstallationToken -AppId $AppId -InstallationId $InstallationId -PrivateKeyPem $appPrivateKey `
+                            -Repositories @($repoName) -Permissions @{ administration = 'write' }
+                    } else {
+                        $apiToken
+                    }
+                    Register-LocalRunner -Owner $Owner -Repo $repoName -Token $repoToken -Root $RunnerRoot -Package $script:package -Label $Label
+                } finally {
+                    if ($AuthMode -eq 'GitHubApp') { $repoToken = $null }
+                }
             }
             if ($ok) { Add-KitCheckResult -Id "runner.$repoName.after" -Category $Target -Check "$repoName (after)" -Status Fixed -Value 'Registered' }
         }
     } else {
         # Azure: the template deploys the whole list at once (incremental), so jobs for repositories that
         # must not have one are deleted separately.
-        $wanted = @($decisions | Where-Object Action -In 'Keep', 'Register' | ForEach-Object Name)
-        if ($toRegister.Count -gt 0) {
+        $needsDeploy = ($toRegister.Count -gt 0) -or ($UpdateExisting -and $wanted.Count -gt 0)
+        $needsSecretOnly = (-not $needsDeploy) -and $RotateSecret -and ($wanted.Count -gt 0)
+        if ($needsDeploy) {
             Write-Host 'Container Apps jobs cost nothing while idle and bill per second while a job runs (Consumption plan; monthly free grant applies). Log Analytics bills per GB ingested.'
-            $null = Invoke-KitFix -Id 'azure.deploy' -Description ("Deploy Container Apps runner jobs in {0} for: {1}" -f $ResourceGroup, ($wanted -join ', ')) `
+            $null = Invoke-KitFix -Id 'azure.deploy' -Description ("Deploy Container Apps runner jobs ({0}) in {1} for: {2}" -f $AuthMode, $ResourceGroup, ($wanted -join ', ')) `
                 -Record $record -WhatIf:$whatIf -Fix {
-                $uri = Publish-AzurePatSecret -ResourceGroup $ResourceGroup -Location $Location -Vault $KeyVaultName -SecretName $PatSecretName -Token $token -Tag $Tag
+                $uri = Publish-AzureRunnerSecret -ResourceGroup $ResourceGroup -Location $Location -Vault $KeyVaultName `
+                    -SecretName $secretName -SecretValue $vaultSecretValue -Tag $Tag -Force:$RotateSecret
                 Publish-AzureRunnerJob -ResourceGroup $ResourceGroup -Template $TemplatePath -Owner $Owner -Repos $wanted `
                     -SecretUri $uri -Vault $KeyVaultName -Prefix $NamePrefix -Label $Label `
+                    -AuthMode $AuthMode -AppId $AppId -InstallationId $InstallationId `
                     -RunnerImage $RunnerImage -MaxExecutions $MaxExecutions -ReplicaTimeoutSeconds $ReplicaTimeoutSeconds `
                     -NoDefaultLabels:$NoDefaultLabels -Tag $Tag
+            }
+        } elseif ($needsSecretOnly) {
+            $null = Invoke-KitFix -Id 'azure.rotate-secret' -Description ("Rotate Key Vault secret '{0}' in '{1}'" -f $secretName, $KeyVaultName) `
+                -Record $record -WhatIf:$whatIf -Fix {
+                $null = Publish-AzureRunnerSecret -ResourceGroup $ResourceGroup -Location $Location -Vault $KeyVaultName `
+                    -SecretName $secretName -SecretValue $vaultSecretValue -Tag $Tag -Force:$true
+                Write-Host 'Key Vault secret updated. Container Apps jobs referencing the versionless secret URI refresh automatically within about 30 minutes.'
             }
         }
         foreach ($d in $toRemove) {
@@ -655,7 +1025,9 @@ try {
     Write-Warning $_.Exception.Message
     $exitCode = 1
 } finally {
-    $token = $null
+    $apiToken = $null
+    $vaultSecretValue = $null
+    $appPrivateKey = $null
 }
 
 Write-KitCheckSummary

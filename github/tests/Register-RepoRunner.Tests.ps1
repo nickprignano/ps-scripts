@@ -124,25 +124,30 @@ Describe 'Get-LocalRunnerState' {
 }
 
 Describe 'Azure target' {
-    It 'sends the PAT to az on stdin only' {
+    It 'sends the secret to az on stdin only' {
         $script:calls = [System.Collections.Generic.List[object]]::new()
         Mock Invoke-Az {
             $script:calls.Add([pscustomobject]@{ Args = $ArgumentList -join ' '; Input = $InputText })
             $out = if ($ArgumentList -contains 'list') { '' } else { 'id' }
             [pscustomobject]@{ ExitCode = 0; StdOut = $out; StdErr = '' }
         }
-        $uri = Publish-AzurePatSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -Token 'SECRET-PAT'
+        $uri = Publish-AzureRunnerSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -SecretValue 'SECRET-PAT'
         $uri | Should -Be 'https://kv.vault.azure.net/secrets/pat'
         @($script:calls | Where-Object { $_.Args -match 'SECRET-PAT' }).Count | Should -Be 0
         @($script:calls | Where-Object { $_.Input -eq 'SECRET-PAT' -and $_.Args -match '--file /dev/stdin' }).Count | Should -Be 1
     }
-    It 'does not overwrite a PAT already in Key Vault' {
+    It 'does not overwrite a secret already in Key Vault unless -Force is set' {
         Mock Invoke-Az {
             $out = if ($ArgumentList -contains 'list') { 'https://kv.vault.azure.net/secrets/pat/1' } else { 'id' }
             [pscustomobject]@{ ExitCode = 0; StdOut = $out; StdErr = '' }
         }
-        $null = Publish-AzurePatSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -Token 'SECRET-PAT'
+        $uri = Publish-AzureRunnerSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -SecretValue 'SECRET-PAT'
+        $uri | Should -Be 'https://kv.vault.azure.net/secrets/pat'
         Should -Invoke Invoke-Az -ParameterFilter { $ArgumentList -contains 'set' } -Times 0 -Exactly
+
+        $uri2 = Publish-AzureRunnerSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -SecretValue 'NEW-SECRET' -Force
+        $uri2 | Should -Be 'https://kv.vault.azure.net/secrets/pat'
+        Should -Invoke Invoke-Az -ParameterFilter { $ArgumentList -contains 'set' } -Times 1 -Exactly
     }
     It 'deploys the template with the repository list as an array, even for one repository' {
         $script:params = $null
@@ -155,12 +160,31 @@ Describe 'Azure target' {
         $script:params.parameters.githubRepos.value.GetType().IsArray | Should -BeTrue
         @($script:params.parameters.githubRepos.value) | Should -Be @('repo-audit')
         $script:params.parameters.runnerLabels.value | Should -Be 'self-hosted,linux,x64,gpu'
+        $script:params.parameters.githubPatKeyVaultSecretUri.value | Should -Be 'https://kv/s'
+        $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'authMode'
         $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'githubPat'
         $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'runnerImage'
         $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'maxExecutions'
         $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'replicaTimeoutSeconds'
         $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'noDefaultLabels'
         $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'tags'
+    }
+    It 'deploys GitHubApp parameters without PAT parameters when -AuthMode GitHubApp' {
+        $script:params = $null
+        Mock Invoke-Az {
+            $file = ($ArgumentList | Where-Object { $_ -like '@*' }).Substring(1)
+            $script:params = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Publish-AzureRunnerJob -ResourceGroup 'rg' -Template 'main.bicep' -Owner 'o' -Repos @('repo-a') `
+            -SecretUri 'https://kv.vault.azure.net/secrets/app-key' -Vault 'kv' -Prefix 'gh-runner' `
+            -AuthMode GitHubApp -AppId '12345' -InstallationId '67890'
+        $script:params.parameters.authMode.value | Should -Be 'githubApp'
+        $script:params.parameters.githubAppId.value | Should -Be '12345'
+        $script:params.parameters.githubAppInstallationId.value | Should -Be '67890'
+        $script:params.parameters.githubAppKeyKeyVaultSecretUri.value | Should -Be 'https://kv.vault.azure.net/secrets/app-key'
+        $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'githubPatKeyVaultSecretUri'
+        $script:params.parameters.PSObject.Properties.Name | Should -Not -Contain 'githubPat'
     }
     It 'forwards tags to resource group and Key Vault creation when specified' {
         $script:calls = [System.Collections.Generic.List[object]]::new()
@@ -172,7 +196,7 @@ Describe 'Azure target' {
             $out = if ($ArgumentList -contains 'list') { '' } else { 'id' }
             [pscustomobject]@{ ExitCode = 0; StdOut = $out; StdErr = '' }
         }
-        $null = Publish-AzurePatSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -Token 'SECRET-PAT' -Tag @{ standing = 'true'; env = 'ops' }
+        $null = Publish-AzureRunnerSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -SecretValue 'SECRET-PAT' -Tag @{ standing = 'true'; env = 'ops' }
         @($script:calls | Where-Object { $_.Args -like 'group create *--tags env=ops standing=true*' }).Count | Should -Be 1
         @($script:calls | Where-Object { $_.Args -like 'keyvault create *--tags env=ops standing=true*' }).Count | Should -Be 1
     }
@@ -186,7 +210,7 @@ Describe 'Azure target' {
             $out = if ($ArgumentList -contains 'list') { '' } else { 'id' }
             [pscustomobject]@{ ExitCode = 0; StdOut = $out; StdErr = '' }
         }
-        $null = Publish-AzurePatSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -Token 'SECRET-PAT'
+        $null = Publish-AzureRunnerSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName 'pat' -SecretValue 'SECRET-PAT'
         @($script:calls | Where-Object { $_.Args -match '--tags' }).Count | Should -Be 0
     }
     It 'passes optional image, scaling, timeout, noDefaultLabels, and merged tags to the template' {
@@ -207,6 +231,128 @@ Describe 'Azure target' {
         $script:params.parameters.tags.value.purpose | Should -Be 'avd-ops-private-runner'
         $script:params.parameters.tags.value.'managed-by' | Should -Be 'bicep'
         $script:params.parameters.tags.value.standing | Should -Be 'true'
+    }
+    It 'rejects invalid secret names containing JMESPath injection characters or >127 chars' {
+        { Publish-AzureRunnerSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName "pat' || '1" -SecretValue 's' } | Should -Throw '*does not match the*pattern*'
+        { Publish-AzureRunnerSecret -ResourceGroup 'rg' -Location 'centralus' -Vault 'kv' -SecretName ('a' * 128) -SecretValue 's' } | Should -Throw '*does not match the*pattern*'
+    }
+}
+
+Describe 'GitHub App helpers' {
+    BeforeAll {
+        $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+        try {
+            $script:pkcs8Pem = $rsa.ExportPkcs8PrivateKeyPem()
+            $script:pkcs1Pem = $rsa.ExportRSAPrivateKeyPem()
+            $script:pubPem = $rsa.ExportSubjectPublicKeyInfoPem()
+        } finally {
+            $rsa.Dispose()
+        }
+    }
+    It 'encodes bytes as unpadded base64url' {
+        ConvertTo-Base64Url -Bytes ([byte[]]@(0xFB, 0xFF, 0xFE)) | Should -Be '-__-'
+    }
+    It 'normalizes PKCS#1 and PKCS#8 PEM keys and strips UTF-8 BOM and CRLF' {
+        $withBom = ([char]0xFEFF) + $script:pkcs1Pem.Replace("`n", "`r`n")
+        $out1 = Format-PemPrivateKey -PemText $withBom
+        $out1 | Should -Not -Match "`r"
+        $out1.StartsWith([char]0xFEFF) | Should -BeFalse
+        $out1 | Should -Match '^-----BEGIN RSA PRIVATE KEY-----\n'
+        $out8 = Format-PemPrivateKey -PemText $script:pkcs8Pem
+        $out8 | Should -Match '^-----BEGIN PRIVATE KEY-----\n'
+    }
+    It 'rejects invalid PEM formats (<case>)' -ForEach @(
+        @{ case = 'empty'; pem = '' }
+        @{ case = 'single-line escaped'; pem = '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----' }
+        @{ case = 'encrypted'; pem = "-----BEGIN ENCRYPTED PRIVATE KEY-----`nabc`n-----END ENCRYPTED PRIVATE KEY-----" }
+        @{ case = 'EC key'; pem = "-----BEGIN EC PRIVATE KEY-----`nabc`n-----END EC PRIVATE KEY-----" }
+        @{ case = 'public key'; pem = "-----BEGIN PUBLIC KEY-----`nabc`n-----END PUBLIC KEY-----" }
+        @{ case = 'mismatched markers'; pem = "-----BEGIN RSA PRIVATE KEY-----`nabc`n-----END PRIVATE KEY-----" }
+    ) {
+        { Format-PemPrivateKey -PemText $pem } | Should -Throw
+    }
+    It 'mints a valid RS256 JWT verifiable with the public key' {
+        $jwt = New-GitHubAppJwt -AppId '123456' -PrivateKeyPem $script:pkcs8Pem -NowUnixSeconds 1700000000
+        $parts = $jwt -split '\.'
+        $parts.Count | Should -Be 3
+        $decode = {
+            param([string] $b64url)
+            $s = $b64url.Replace('-', '+').Replace('_', '/')
+            while (($s.Length % 4) -ne 0) { $s += '=' }
+            [Convert]::FromBase64String($s)
+        }
+        $hdr = ([Text.Encoding]::UTF8.GetString((& $decode $parts[0])) | ConvertFrom-Json)
+        $pay = ([Text.Encoding]::UTF8.GetString((& $decode $parts[1])) | ConvertFrom-Json)
+        $hdr.alg | Should -Be 'RS256'
+        $hdr.typ | Should -Be 'JWT'
+        $pay.iss | Should -Be '123456'
+        $pay.iat | Should -Be 1699999970
+        $pay.exp | Should -Be 1700000120
+
+        $rsa = [System.Security.Cryptography.RSA]::Create()
+        try {
+            $rsa.ImportFromPem($script:pubPem)
+            $sigBytes = & $decode $parts[2]
+            $msgBytes = [Text.Encoding]::ASCII.GetBytes("$($parts[0]).$($parts[1])")
+            $rsa.VerifyData($msgBytes, $sigBytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1) | Should -BeTrue
+        } finally {
+            $rsa.Dispose()
+        }
+    }
+    It 'rejects invalid numeric AppId and InstallationId values' {
+        { New-GitHubAppJwt -AppId '0' -PrivateKeyPem $script:pkcs8Pem } | Should -Throw
+        { New-GitHubAppJwt -AppId 'abc' -PrivateKeyPem $script:pkcs8Pem } | Should -Throw
+        { Get-GitHubAppInstallationToken -AppId '123' -InstallationId '0' -PrivateKeyPem $script:pkcs8Pem } | Should -Throw
+    }
+    It 'exchanges a JWT for an attenuated installation token and omits repositories when absent' {
+        $script:seenBody = $null
+        $script:seenMethod = $null
+        $script:seenPath = $null
+        Mock Invoke-GitHubApi {
+            $script:seenMethod = $Method
+            $script:seenPath = $Path
+            $script:seenBody = $Body
+            [pscustomobject]@{ token = 'ghs_test_token' }
+        }
+        $t1 = Get-GitHubAppInstallationToken -AppId '123' -InstallationId '456' -PrivateKeyPem $script:pkcs8Pem -Permissions @{ metadata = 'read'; contents = 'read' }
+        $t1 | Should -Be 'ghs_test_token'
+        $script:seenMethod | Should -Be 'POST'
+        $script:seenPath | Should -Be 'app/installations/456/access_tokens'
+        $b1 = $script:seenBody | ConvertFrom-Json
+        $b1.permissions.metadata | Should -Be 'read'
+        $b1.permissions.contents | Should -Be 'read'
+        $b1.PSObject.Properties.Name | Should -Not -Contain 'repositories'
+
+        $null = Get-GitHubAppInstallationToken -AppId '123' -InstallationId '456' -PrivateKeyPem $script:pkcs8Pem `
+            -Permissions @{ administration = 'write' } -Repositories @('demo-repo')
+        $script:seenBody | Should -Match '"repositories":\["demo-repo"\]'
+        $b2 = $script:seenBody | ConvertFrom-Json
+        @($b2.repositories) | Should -Be @('demo-repo')
+        $b2.permissions.administration | Should -Be 'write'
+    }
+    It 'refuses to mint an unscoped administration token without Repositories' {
+        { Get-GitHubAppInstallationToken -AppId '123' -InstallationId '456' -PrivateKeyPem $script:pkcs8Pem -Permissions @{ administration = 'write' } } | Should -Throw '*unscoped*administration*'
+    }
+    It 'throws when installation token exchange returns no token' {
+        Mock Invoke-GitHubApi { [pscustomobject]@{} }
+        { Get-GitHubAppInstallationToken -AppId '123' -InstallationId '456' -PrivateKeyPem $script:pkcs8Pem } | Should -Throw '*returned no token*'
+    }
+    It 'unwraps installation/repositories envelope, paginates, and filters by owner case-insensitively' {
+        Mock Invoke-GitHubApi {
+            if ($Path -match 'page=1$') {
+                $repos = @(1..99 | ForEach-Object { [pscustomobject]@{ name = "r$_"; owner = [pscustomobject]@{ login = 'Contoso' } } })
+                $repos += [pscustomobject]@{ name = 'other'; owner = [pscustomobject]@{ login = 'someone-else' } }
+                [pscustomobject]@{ total_count = 101; repositories = $repos }
+            } else {
+                [pscustomobject]@{ total_count = 101; repositories = @([pscustomobject]@{ name = 'r100'; owner = [pscustomobject]@{ login = 'contoso' } }) }
+            }
+        }
+        $res = @(Get-OwnerRepository -Owner 'CONTOSO' -Token 'ghs_tok' -AuthMode GitHubApp)
+        $res.Count | Should -Be 100
+        $res.name | Should -Not -Contain 'other'
+        $res.name | Should -Contain 'r100'
+        Should -Invoke Invoke-GitHubApi -Times 2 -Exactly
+        Should -Invoke Invoke-GitHubApi -ParameterFilter { $Path -eq 'installation/repositories?per_page=100&page=2' -and $Token -eq 'ghs_tok' } -Times 1 -Exactly
     }
 }
 
