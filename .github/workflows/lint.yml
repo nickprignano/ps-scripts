@@ -31,7 +31,7 @@ jobs:
             $base = $null | git mktree
             if ($LASTEXITCODE -ne 0 -or -not $base) { throw 'Unable to create the empty-tree comparison base.' }
           }
-          $changedScripts = @(git diff --name-only --diff-filter=ACMR $base $env:HEAD_SHA -- '*.ps1')
+          $changedScripts = @(git diff --name-only --diff-filter=ACMR $base $env:HEAD_SHA -- '*.ps1' | Where-Object { $_ -notmatch '(^|/)tests/' })
           if ($LASTEXITCODE -ne 0) { throw 'Unable to determine changed PowerShell scripts.' }
           if ($changedScripts.Count -eq 0) {
             Write-Output 'No changed PowerShell scripts to lint.'

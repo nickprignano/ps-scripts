@@ -16,6 +16,7 @@ RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
       ca-certificates \
       gnupg \
+      openssl \
       wget \
       tar \
       apt-transport-https \
